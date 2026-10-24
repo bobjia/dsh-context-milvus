@@ -14,6 +14,34 @@ import { rerankResults, type RerankConfig } from './reranker.js'
 import { buildFilePathLike, buildFilePathEq } from './path-normalize.js'
 import { consoleLogger, type Logger } from './logger.js'
 
+/**
+ * gRPC status code for "transport is gone" (server down, restarted, or the
+ * channel was dropped). Kept as a literal so core does not depend on
+ * `@grpc/grpc-js`, which only reaches us through the Milvus SDK.
+ */
+const GRPC_UNAVAILABLE = 14
+
+/**
+ * True when `err` is a transport failure rather than a rejected request.
+ *
+ * Only transport failures justify throwing the SDK client away: a bad filter
+ * expression or a missing collection is the caller's problem, and rebuilding
+ * the connection would not change the answer.
+ */
+export function isConnectionLoss(err: unknown): boolean {
+  if (err === null || typeof err !== 'object') return false
+  const { code, message } = err as { code?: unknown; message?: unknown }
+  if (code === GRPC_UNAVAILABLE) return true
+  const text = typeof message === 'string' ? message : ''
+  return (
+    /14 UNAVAILABLE/.test(text) ||
+    /No connection established/i.test(text) ||
+    /ECONNREFUSED|ECONNRESET|EPIPE/.test(text) ||
+    /connection (?:closed|reset|refused|dropped)/i.test(text) ||
+    /channel closed|socket closed|GOAWAY/i.test(text)
+  )
+}
+
 /** Search metadata captured during each search() call */
 export interface SearchMeta {
   /** Whether query expansion was applied */
@@ -34,6 +62,8 @@ export interface SearchMeta {
 
 export class MilvusService {
   private client: MilvusClient | null = null
+  /** Bumped on every client replacement; stale async work compares against it. */
+  private clientGeneration = 0
   private collectionReady = false
   private initPromise: Promise<void> | null = null
   private readonly address: string
@@ -83,7 +113,7 @@ export class MilvusService {
     this.logger = config.logger ?? consoleLogger
   }
 
-  // ── Client lazy init ──────────────────────────────────────────────────
+  // ── Client lifecycle ──────────────────────────────────────────────────
 
   private getClient(): MilvusClient {
     if (!this.client) {
@@ -95,27 +125,122 @@ export class MilvusService {
     return this.client
   }
 
+  /**
+   * Return a client whose handshake has completed, building one if needed.
+   *
+   * The SDK stores its handshake on the instance as `connectPromise` and never
+   * clears it: once that promise rejects — the plugin started while Milvus was
+   * down — the instance is dead for good. Every later `checkHealth`,
+   * `getVersion` or `createCollection` replays the original rejection without
+   * touching the network, so no amount of Milvus uptime helps. Dropping the
+   * instance is the only way out.
+   */
+  private async connectClient(): Promise<MilvusClient> {
+    const client = this.getClient()
+    try {
+      await client.connectPromise
+      return client
+    } catch (err) {
+      this.discardClient(err)
+      throw err
+    }
+  }
+
+  /**
+   * Throw the current client away so the next call builds a fresh one.
+   *
+   * Also clears the readiness flags: they were earned by the dead client, and
+   * the replacement must re-check the collection before it is trusted.
+   */
+  private discardClient(err: unknown): void {
+    const stale = this.client
+    if (!stale) return
+    this.client = null
+    this.clientGeneration += 1
+    this.collectionReady = false
+    this.adrCollectionReady = false
+    this.initPromise = null
+    this.adrInitPromise = null
+
+    // Fire-and-forget: the channels are already unusable, and draining a
+    // wedged pool can block on in-flight calls. Closing is cleanup, not a
+    // precondition for the replacement.
+    void Promise.resolve(stale.closeConnection?.()).catch(() => {})
+
+    const reason = err instanceof Error ? err.message : String(err)
+    this.logger.warn(
+      `Milvus 连接已失效，已丢弃旧客户端，下次调用将重新连接: ${reason.split('\n')[0]}`,
+    )
+  }
+
+  /**
+   * Run `fn` against a client whose handshake has completed, replacing the
+   * client once if the transport dies mid-session.
+   *
+   * Reads retry: after a Milvus restart the first call fails with UNAVAILABLE,
+   * the dead client is dropped, and the retry lands on a fresh connection — so
+   * one tool call heals instead of poisoning the process.
+   *
+   * Writes pass `retryOnConnectionLoss = false`: the request may have reached
+   * the server before the channel broke, and replaying an insert would
+   * duplicate chunks (deletes are idempotent, but stay conservative). The dead
+   * client is still dropped so the *next* call reconnects.
+   *
+   * A failed handshake is never retried here — connectClient() already dropped
+   * that client, and an immediate retry would only wait out the same outage.
+   * Collection readiness stays the caller's job (every tool calls
+   * ensureCollection() first); a discarded client leaves the flag false so the
+   * next tool call re-validates against the server.
+   */
+  private async withClient<T>(
+    fn: (client: MilvusClient) => Promise<T>,
+    retryOnConnectionLoss = true,
+  ): Promise<T> {
+    for (let attempt = 0; ; attempt += 1) {
+      const client = await this.connectClient()
+      const generation = this.clientGeneration
+      try {
+        return await fn(client)
+      } catch (err) {
+        if (!isConnectionLoss(err)) throw err
+        // A concurrent call may already have replaced this generation.
+        if (generation === this.clientGeneration) this.discardClient(err)
+        if (!retryOnConnectionLoss || attempt >= 1) throw err
+      }
+    }
+  }
+
   // ── Collection initialization ─────────────────────────────────────────
 
   async ensureCollection(): Promise<void> {
     if (this.collectionReady) return
     if (this.initPromise) return this.initPromise
 
-    this.initPromise = this.initCollection()
+    const generation = this.clientGeneration
+    const pending = this.initCollection()
+    this.initPromise = pending
     try {
-      await this.initPromise
-      this.collectionReady = true
+      await pending
+      // A concurrent call may have replaced the client while this init ran;
+      // leave the flag off so the fresh client re-checks the collection.
+      if (generation === this.clientGeneration) this.collectionReady = true
+    } catch (err) {
+      // A collection probe can be the first thing to notice a dead channel.
+      if (generation === this.clientGeneration && isConnectionLoss(err)) {
+        this.discardClient(err)
+      }
+      throw err
     } finally {
-      this.initPromise = null
+      // Only clear our own handle: a discard may have started a new init.
+      if (this.initPromise === pending) this.initPromise = null
     }
   }
 
   private async initCollection(): Promise<void> {
-    const client = this.getClient()
+    // A failed handshake drops the client (see connectClient), so readiness is
+    // never recorded against a connection that does not exist.
+    const client = await this.connectClient()
     const { collection } = this
-
-    // Wait for connection to be ready
-    await client.connectPromise
 
     // Check if collection already exists
     const hasRes = await client.hasCollection({ collection_name: collection })
@@ -139,18 +264,15 @@ export class MilvusService {
           } as any)
           // fall through to create the hybrid collection under the original name
         } else {
-          this.collectionReady = true
           return
         }
       } else {
-        this.collectionReady = true
         return
       }
     }
 
     if (!this.hybridMode) {
       await this.createCollectionWithSchema()
-      this.collectionReady = true
       return
     }
 
@@ -165,8 +287,6 @@ export class MilvusService {
       this.hybridMode = false
       await this.createCollectionWithSchema()
     }
-
-    this.collectionReady = true
   }
 
   private async createCollectionWithSchema(): Promise<void> {
@@ -277,7 +397,6 @@ export class MilvusService {
    *                     Only results with file_path starting with this prefix will be returned.
    */
   async search(query: string, topK: number, pathPrefix?: string): Promise<SearchResult[]> {
-    const client = this.getClient()
     const { collection } = this
 
     // Apply query expansion if enabled (embedding + BM25 both benefit)
@@ -298,20 +417,24 @@ export class MilvusService {
       ? Math.min(topK * this.rerankConfig.multiplier, 100)
       : topK
 
-    let response: any
-    if (this.effectiveHybridMode) {
-      response = await client.hybridSearch({
-        collection_name: collection,
-        data: [
-          { anns_field: 'vector', data: vector, params: { metric_type: 'COSINE' } },
-          { anns_field: 'sparse_vector', data: effectiveQuery, params: { metric_type: 'BM25' } },
-        ],
-        rerank: { strategy: RANKER_TYPE.RRF, params: { k: this.bm25RrfK } },
-        limit: fetchLimit,
-        output_fields: outputFields,
-        ...(pathPrefix ? { filter: buildFilePathLike(pathPrefix) } : {}),
-      } as any)
-    } else {
+    // withClient: a channel that died since the last successful call (Milvus
+    // restart) is replaced and the search retried once, inside this call.
+    const response: any = await this.withClient((client) => {
+      // Read the mode inside the closure: ensureCollection() may have just
+      // downgraded hybrid → dense while rebuilding.
+      if (this.effectiveHybridMode) {
+        return client.hybridSearch({
+          collection_name: collection,
+          data: [
+            { anns_field: 'vector', data: vector, params: { metric_type: 'COSINE' } },
+            { anns_field: 'sparse_vector', data: effectiveQuery, params: { metric_type: 'BM25' } },
+          ],
+          rerank: { strategy: RANKER_TYPE.RRF, params: { k: this.bm25RrfK } },
+          limit: fetchLimit,
+          output_fields: outputFields,
+          ...(pathPrefix ? { filter: buildFilePathLike(pathPrefix) } : {}),
+        } as any)
+      }
       const searchParams: SearchSimpleReq = {
         collection_name: collection,
         vector: vector,
@@ -321,8 +444,8 @@ export class MilvusService {
       if (pathPrefix) {
         searchParams.filter = buildFilePathLike(pathPrefix)
       }
-      response = await client.search(searchParams)
-    }
+      return client.search(searchParams)
+    })
 
     // Milvus returns SearchResultData[] for nq === 1; guard against the
     // nested form the SDK types allow for multi-vector hybrid queries.
@@ -389,33 +512,36 @@ export class MilvusService {
   ): Promise<number> {
     if (chunks.length === 0) return 0
 
-    const client = this.getClient()
     const { collection } = this
 
-    // Insert in batches of 100
-    let totalInserted = 0
-    const batchSize = 100
+    // Writes are not retried (a replayed insert can duplicate chunks); the dead
+    // client is dropped so the next call reconnects.
+    return this.withClient(async (client) => {
+      // Insert in batches of 100
+      let totalInserted = 0
+      const batchSize = 100
 
-    for (let i = 0; i < chunks.length; i += batchSize) {
-      const batch = chunks.slice(i, i + batchSize)
-      const response = await client.insert({
-        collection_name: collection,
-        data: batch.map((chunk) => ({
-          vector: chunk.vector,
-          file_path: chunk.filePath,
-          code_content: chunk.content,
-          start_line: chunk.startLine,
-          end_line: chunk.endLine,
-          language: chunk.language,
-          chunk_type: chunk.chunkType,
-          name: chunk.name,
-          references: chunk.references ?? [],
-        })),
-      })
-      totalInserted += Number(response.insert_cnt ?? 0)
-    }
+      for (let i = 0; i < chunks.length; i += batchSize) {
+        const batch = chunks.slice(i, i + batchSize)
+        const response = await client.insert({
+          collection_name: collection,
+          data: batch.map((chunk) => ({
+            vector: chunk.vector,
+            file_path: chunk.filePath,
+            code_content: chunk.content,
+            start_line: chunk.startLine,
+            end_line: chunk.endLine,
+            language: chunk.language,
+            chunk_type: chunk.chunkType,
+            name: chunk.name,
+            references: chunk.references ?? [],
+          })),
+        })
+        totalInserted += Number(response.insert_cnt ?? 0)
+      }
 
-    return totalInserted
+      return totalInserted
+    }, false)
   }
 
   // ── Delete by file path (for incremental index) ───────────────────────
@@ -427,15 +553,16 @@ export class MilvusService {
    * @returns Number of deleted chunks
    */
   async deleteByFilePath(filePath: string): Promise<number> {
-    const client = this.getClient()
     const { collection } = this
 
-    const response = await client.delete({
-      collection_name: collection,
-      filter: buildFilePathEq(filePath),
-    })
+    return this.withClient(async (client) => {
+      const response = await client.delete({
+        collection_name: collection,
+        filter: buildFilePathEq(filePath),
+      })
 
-    return Number(response.delete_cnt ?? 0)
+      return Number(response.delete_cnt ?? 0)
+    }, false)
   }
 
   /**
@@ -461,18 +588,17 @@ export class MilvusService {
    * Uses Milvus query() with json_contains expression filter.
    */
   async queryByReference(symbol: string, limit: number = 20, pathPrefix?: string): Promise<SearchResult[]> {
-    const client = this.getClient()
     const { collection } = this
 
     const filter = `json_contains(references, "${symbol}")`
     const expr = pathPrefix ? `${buildFilePathLike(pathPrefix)} and ${filter}` : filter
 
-    const response = await client.query({
+    const response = await this.withClient((client) => client.query({
       collection_name: collection,
       expr,
       output_fields: ['file_path', 'code_content', 'start_line', 'end_line', 'language', 'chunk_type', 'name', 'references'],
       limit,
-    } as any)
+    } as any))
 
     const items = (response.data ?? []) as any[]
     return items.map((item: any) => ({
@@ -492,18 +618,17 @@ export class MilvusService {
    * Used for forward-direction analysis (find callees of a function).
    */
   async queryByName(name: string, limit: number = 20, pathPrefix?: string): Promise<SearchResult[]> {
-    const client = this.getClient()
     const { collection } = this
 
     const filter = `name == "${name}"`
     const expr = pathPrefix ? `${buildFilePathLike(pathPrefix)} and ${filter}` : filter
 
-    const response = await client.query({
+    const response = await this.withClient((client) => client.query({
       collection_name: collection,
       expr,
       output_fields: ['file_path', 'code_content', 'start_line', 'end_line', 'language', 'chunk_type', 'name', 'references'],
       limit,
-    } as any)
+    } as any))
 
     const items = (response.data ?? []) as any[]
     return items.map((item: any) => ({
@@ -524,30 +649,33 @@ export class MilvusService {
   async ensureAdrCollection(): Promise<void> {
     if (this.adrCollectionReady) return
     if (this.adrInitPromise) return this.adrInitPromise
-    this.adrInitPromise = this.initAdrCollection()
+    const generation = this.clientGeneration
+    const pending = this.initAdrCollection()
+    this.adrInitPromise = pending
     try {
-      await this.adrInitPromise
-      this.adrCollectionReady = true
+      await pending
+      if (generation === this.clientGeneration) this.adrCollectionReady = true
+    } catch (err) {
+      if (generation === this.clientGeneration && isConnectionLoss(err)) {
+        this.discardClient(err)
+      }
+      throw err
     } finally {
-      this.adrInitPromise = null
+      if (this.adrInitPromise === pending) this.adrInitPromise = null
     }
   }
 
   private async initAdrCollection(): Promise<void> {
-    const client = this.getClient()
+    const client = await this.connectClient()
     const adrCollection = this.adrCollection
-
-    await client.connectPromise
 
     const hasRes = await client.hasCollection({ collection_name: adrCollection })
     if (hasRes.value) {
-      this.adrCollectionReady = true
       return
     }
 
     if (!this.hybridMode) {
       await this.createAdrCollectionWithSchema()
-      this.adrCollectionReady = true
       return
     }
 
@@ -562,8 +690,6 @@ export class MilvusService {
       this.hybridMode = false
       await this.createAdrCollectionWithSchema()
     }
-
-    this.adrCollectionReady = true
   }
 
   private async createAdrCollectionWithSchema(): Promise<void> {
@@ -615,30 +741,32 @@ export class MilvusService {
     chunks: Array<AdrChunk & { vector: number[] }>,
   ): Promise<number> {
     if (chunks.length === 0) return 0
-    const client = this.getClient()
-    let totalInserted = 0
-    const batchSize = 100
-    for (let i = 0; i < chunks.length; i += batchSize) {
-      const batch = chunks.slice(i, i + batchSize)
-      const response = await client.insert({
-        collection_name: this.adrCollection,
-        data: batch.map(chunk => ({
-          vector: chunk.vector,
-          adr_id: chunk.adrId,
-          doc_type: chunk.docType || 'adr',
-          file_path: chunk.filePath,
-          status: chunk.status,
-          section: chunk.section,
-          content: chunk.content,
-          start_line: chunk.startLine,
-          end_line: chunk.endLine,
-          code_anchors: JSON.stringify(chunk.codeAnchors),
-          trigger_type: chunk.triggerType,
-        })),
-      })
-      totalInserted += Number(response.insert_cnt ?? 0)
-    }
-    return totalInserted
+    // Same write policy as insertChunks: no retry, but drop a dead client.
+    return this.withClient(async (client) => {
+      let totalInserted = 0
+      const batchSize = 100
+      for (let i = 0; i < chunks.length; i += batchSize) {
+        const batch = chunks.slice(i, i + batchSize)
+        const response = await client.insert({
+          collection_name: this.adrCollection,
+          data: batch.map(chunk => ({
+            vector: chunk.vector,
+            adr_id: chunk.adrId,
+            doc_type: chunk.docType || 'adr',
+            file_path: chunk.filePath,
+            status: chunk.status,
+            section: chunk.section,
+            content: chunk.content,
+            start_line: chunk.startLine,
+            end_line: chunk.endLine,
+            code_anchors: JSON.stringify(chunk.codeAnchors),
+            trigger_type: chunk.triggerType,
+          })),
+        })
+        totalInserted += Number(response.insert_cnt ?? 0)
+      }
+      return totalInserted
+    }, false)
   }
 
   // ── ADR search ────────────────────────────────────────────────────────
@@ -648,7 +776,6 @@ export class MilvusService {
     topK: number,
     filters?: { status?: string; pathPrefix?: string },
   ): Promise<AdrSearchResult[]> {
-    const client = this.getClient()
     const vectors = await this.embeddingClient.embed([query])
     if (vectors.length === 0) return []
     const vector = vectors[0]
@@ -668,20 +795,20 @@ export class MilvusService {
       filterExpr = filterExpr ? `${filterExpr} and ${pathFilter}` : pathFilter
     }
 
-    let response: any
-    if (this.effectiveHybridMode) {
-      response = await client.hybridSearch({
-        collection_name: this.adrCollection,
-        data: [
-          { anns_field: 'vector', data: vector, params: { metric_type: 'COSINE' } },
-          { anns_field: 'sparse_vector', data: query, params: { metric_type: 'BM25' } },
-        ],
-        rerank: { strategy: RANKER_TYPE.RRF, params: { k: this.bm25RrfK } },
-        limit: topK,
-        output_fields: outputFields,
-        ...(filterExpr ? { filter: filterExpr } : {}),
-      } as any)
-    } else {
+    const response: any = await this.withClient((client) => {
+      if (this.effectiveHybridMode) {
+        return client.hybridSearch({
+          collection_name: this.adrCollection,
+          data: [
+            { anns_field: 'vector', data: vector, params: { metric_type: 'COSINE' } },
+            { anns_field: 'sparse_vector', data: query, params: { metric_type: 'BM25' } },
+          ],
+          rerank: { strategy: RANKER_TYPE.RRF, params: { k: this.bm25RrfK } },
+          limit: topK,
+          output_fields: outputFields,
+          ...(filterExpr ? { filter: filterExpr } : {}),
+        } as any)
+      }
       const searchParams: any = {
         collection_name: this.adrCollection,
         vector,
@@ -689,8 +816,8 @@ export class MilvusService {
         output_fields: outputFields,
       }
       if (filterExpr) searchParams.filter = filterExpr
-      response = await client.search(searchParams)
-    }
+      return client.search(searchParams)
+    })
 
     const raw = (response.results ?? []) as unknown
     const items = Array.isArray(raw) && raw.length > 0 && Array.isArray((raw as any[])[0])
@@ -716,11 +843,12 @@ export class MilvusService {
   // ── ADR delete ────────────────────────────────────────────────────────
 
   async deleteAdrByFilePath(filePath: string): Promise<number> {
-    const client = this.getClient()
-    const response = await client.delete({
-      collection_name: this.adrCollection,
-      filter: buildFilePathEq(filePath),
-    })
-    return Number(response.delete_cnt ?? 0)
+    return this.withClient(async (client) => {
+      const response = await client.delete({
+        collection_name: this.adrCollection,
+        filter: buildFilePathEq(filePath),
+      })
+      return Number(response.delete_cnt ?? 0)
+    }, false)
   }
 }
