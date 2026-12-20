@@ -1,9 +1,9 @@
 import {
   formatSearchResults, formatIndexResult, formatStatus,
   formatCallers, formatChain, errorResult, okResult,
-  formatAdrSearch,
+  formatAdrSearch, formatDocSearch,
 } from '../src/result-format.js'
-import type { SearchResult, AdrSearchResult } from 'dsh-context-milvus-core'
+import type { SearchResult, AdrSearchResult, DocSearchResult } from 'dsh-context-milvus-core'
 
 /** 混合检索的说明行：每个输出只出现一次，且位于第一条结果之前。 */
 const RRF_NOTE = '（混合检索：结果按 RRF 融合排序，仅提供名次，不提供绝对相似度分值。）'
@@ -128,5 +128,48 @@ describe('other formatters', () => {
 
   it('formats an empty chain', () => {
     expect(formatChain({ chain: [] })).toContain('未找到调用链')
+  })
+})
+
+describe('formatDocSearch', () => {
+  const hit: DocSearchResult = {
+    filePath: '/repo/docs/stock.md', title: 'Stock > Columns', section: 'Columns',
+    content: '| id | bigint |', score: 0.7312, scoreKind: 'similarity',
+    startLine: 10, endLine: 24,
+  }
+
+  it('renders path, title, score and content', () => {
+    const text = formatDocSearch([hit], '')
+    expect(text).toContain('/repo/docs/stock.md')
+    expect(text).toContain('10-24')
+    expect(text).toContain('Stock > Columns')
+    expect(text).toMatch(/0\.73/)
+    expect(text).toContain('| id | bigint |')
+  })
+
+  it('prints a guidance message followed by the empty-result line', () => {
+    const text = formatDocSearch([], '尚未索引文档，请先运行 index_code')
+    expect(text).toContain('尚未索引文档')
+    expect(text).toContain('未找到匹配的文档。')
+  })
+
+  it('prints the rank with a single RRF note for hybrid hits', () => {
+    const results = [
+      { ...hit, score: 0.0164, scoreKind: 'rrf' as const },
+      { ...hit, filePath: '/repo/docs/b.md', score: 0.0161, scoreKind: 'rrf' as const },
+    ]
+    const text = formatDocSearch(results, '')
+    expect(text).not.toContain('相关度:')
+    expect(text).toContain('排序: 1/2')
+    expect(text.split('混合检索')).toHaveLength(2)
+  })
+
+  it('adds document counts to the status formatter when present', () => {
+    const text = formatStatus({
+      totalFiles: 1, totalChunks: 2, lastIndexed: null,
+      indexedExtensions: ['.ts'], docTotalFiles: 3, docTotalChunks: 9,
+    })
+    expect(text).toContain('文档文件: 3')
+    expect(text).toContain('文档块: 9')
   })
 })

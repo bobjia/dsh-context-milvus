@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import * as path from 'node:path'
 import { jest } from '@jest/globals'
@@ -8,18 +8,37 @@ import { milvusSdkMockExports } from './helpers/milvus-sdk-mock.js'
 // loads the Milvus SDK at module load — stub it (see helper for why).
 jest.unstable_mockModule('@zilliz/milvus2-sdk-node', milvusSdkMockExports)
 
-const { silentLogger, getConfig } = await import('dsh-context-milvus-core')
+const { silentLogger, getConfig, deriveDocTrackerPath } = await import('dsh-context-milvus-core')
 const { handleSearchCode, handleIndexCode, handleIndexStatus,
-        handleFindCallers, handleTraceCallChain } = await import('../src/handlers.js')
+        handleFindCallers, handleTraceCallChain, handleDocSearch } = await import('../src/handlers.js')
 type HandlerServices = import('../src/handlers.js').HandlerServices
 
 let root: string
 const cwdBefore = process.cwd()
-beforeEach(async () => { root = await mkdtemp(path.join(tmpdir(), 'ctx-h-')) })
+let homeBefore: string | undefined
+beforeEach(async () => {
+  root = await mkdtemp(path.join(tmpdir(), 'ctx-h-'))
+  homeBefore = process.env.HOME
+  process.env.HOME = root
+})
 afterEach(async () => {
   process.chdir(cwdBefore)
+  if (homeBefore === undefined) delete process.env.HOME
+  else process.env.HOME = homeBefore
   await rm(root, { recursive: true, force: true })
 })
+
+async function seedDocTracker(workspace: string) {
+  const trackerPath = deriveDocTrackerPath(workspace)
+  await mkdir(path.dirname(trackerPath), { recursive: true })
+  await writeFile(trackerPath, JSON.stringify({
+    version: 1,
+    records: [{
+      filePath: path.join(workspace, 'docs/a.md'),
+      hash: 'h', lastIndexed: Date.now(), chunkCount: 1,
+    }],
+  }), 'utf-8')
+}
 
 function makeServices(): HandlerServices {
   return {
@@ -29,6 +48,7 @@ function makeServices(): HandlerServices {
     config: getConfig({ indexRoot: root, indexExtensions: '.ts' }),
     milvus: {
       ensureCollection: jest.fn(async () => {}),
+      ensureDocCollection: jest.fn(async () => {}),
       search: jest.fn(async () => ([{
         filePath: path.join(root, 'a.ts'), content: 'code', score: 0.5,
         language: 'typescript', startLine: 1, endLine: 2, name: 'a', chunkType: 'function',
@@ -115,5 +135,60 @@ describe('handleTraceCallChain', () => {
     expect(out.result.chain).toEqual([
       { depth: 0, symbol: 'run', filePath: '', startLine: 0, endLine: 0, callers: [] },
     ])
+  })
+})
+
+describe('handleDocSearch', () => {
+  it('scopes the doc search to the workspace root', async () => {
+    process.chdir(root)
+    const services = makeServices()
+    await seedDocTracker(root)
+    services.milvus.ensureDocCollection = jest.fn(async () => {})
+    services.milvus.searchDocs = jest.fn(async () => ([{
+      filePath: path.join(root, 'docs/a.md'), title: 'T', section: 'S',
+      content: 'c', score: 0.5, startLine: 1, endLine: 2,
+    }]))
+    const out = await handleDocSearch(async () => services, silentLogger, { query: 'q' })
+    expect(services.milvus.searchDocs).toHaveBeenCalledWith('q', 5, root)
+    expect(out.results).toHaveLength(1)
+  })
+
+  it('joins pathPrefix under the workspace root', async () => {
+    const services = makeServices()
+    await seedDocTracker(root)
+    services.milvus.searchDocs = jest.fn(async () => [])
+    await handleDocSearch(async () => services, silentLogger,
+      { query: 'q', topK: 3, path: root, pathPrefix: 'docs' })
+    expect(services.milvus.searchDocs).toHaveBeenCalledWith('q', 3, path.join(root, 'docs'))
+  })
+
+  it('returns the guidance message when the doc tracker is empty', async () => {
+    const services = makeServices()
+    services.milvus.searchDocs = jest.fn(async () => [])
+    const out = await handleDocSearch(async () => services, silentLogger, { query: 'q', path: root })
+    expect(out.results).toEqual([])
+    expect(out.message).toContain('index_code')
+    expect(services.milvus.searchDocs).not.toHaveBeenCalled()
+  })
+
+  it('reports when document indexing is disabled', async () => {
+    const services = makeServices()
+    services.config = { ...services.config, docEnabled: false }
+    services.milvus.searchDocs = jest.fn(async () => [])
+    const out = await handleDocSearch(async () => services, silentLogger, { query: 'q', path: root })
+    expect(out.results).toEqual([])
+    expect(out.message).toContain('文档索引已关闭')
+    expect(services.milvus.searchDocs).not.toHaveBeenCalled()
+  })
+
+  it('turns a missing collection error into the guidance message', async () => {
+    const services = makeServices()
+    await seedDocTracker(root)
+    services.milvus.searchDocs = jest.fn(async () => {
+      throw new Error('collection not found: doc_embeddings')
+    })
+    const out = await handleDocSearch(async () => services, silentLogger, { query: 'q', path: root })
+    expect(out.results).toEqual([])
+    expect(out.message).toContain('index_code')
   })
 })

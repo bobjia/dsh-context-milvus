@@ -4,7 +4,7 @@ import { WorkspaceServiceCache } from './workspace-services.js'
 import { createStderrLogger } from './context.js'
 import {
   handleSearchCode, handleIndexCode, handleIndexStatus,
-  handleFindCallers, handleTraceCallChain, type ServiceProvider,
+  handleFindCallers, handleTraceCallChain, handleDocSearch, type ServiceProvider,
 } from './handlers.js'
 import {
   handleSearchAdr, handleSearchAdrByFile, handleListAdrs, handleLoadConstraints,
@@ -12,12 +12,12 @@ import {
 } from './adr-handlers.js'
 import {
   okResult, errorResult, formatSearchResults, formatIndexResult, formatStatus,
-  formatCallers, formatChain,
+  formatCallers, formatChain, formatDocSearch,
   formatAdrSearch, formatAdrByFile, formatAdrList, formatConstraints,
   formatAdrConsistency, appendAdrHints,
 } from './result-format.js'
 import {
-  searchCodeSchema, indexCodeSchema, indexStatusSchema,
+  searchCodeSchema, indexCodeSchema, indexStatusSchema, docSearchSchema,
   findCallersSchema, traceCallChainSchema,
   searchAdrSchema, searchAdrByFileSchema, listAdrsSchema, loadConstraintsSchema,
   createAdrSchema, updateAdrSchema, checkAdrConsistencySchema, indexSpecsSchema,
@@ -72,8 +72,13 @@ export function createServer(provider?: ServiceProvider): McpServer {
     inputSchema: indexCodeSchema,
   }, async (args: any) => wrap(async () => {
     const out = await handleIndexCode(resolveServices, logger, args)
-    return { payload: { root: out.root, source: out.source, ...out.result },
-             text: formatIndexResult(out.result) }
+    const result = {
+      ...out.result,
+      docFilesIndexed: out.docFilesIndexed,
+      docChunksIndexed: out.docChunksIndexed,
+    }
+    return { payload: { root: out.root, source: out.source, ...result },
+             text: formatIndexResult(result) }
   }))
 
   server.registerTool('index_status', {
@@ -99,6 +104,17 @@ export function createServer(provider?: ServiceProvider): McpServer {
   }, async (args: any) => wrap(async () => {
     const out = await handleTraceCallChain(resolveServices, logger, args)
     return { payload: { root: out.root, ...out.result }, text: formatChain(out.result) }
+  }))
+
+  // doc_search is unconditional: MCP's tool list is fixed at boot and a docs
+  // tool that only appears under a second env var would be a trap.
+  server.registerTool('doc_search', {
+    description: '在 Markdown 文档中做语义搜索（README、设计文档、数据库表结构说明等）。',
+    inputSchema: docSearchSchema,
+  }, async (args: any) => wrap(async () => {
+    const out = await handleDocSearch(resolveServices, logger, args)
+    return { payload: { root: out.root, results: out.results, message: out.message },
+             text: formatDocSearch(out.results, out.message) }
   }))
 
   // ADR tools only appear when the server is started with ADR_ENABLED. MCP has

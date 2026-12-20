@@ -42,10 +42,10 @@ async function listToolNames(env: Record<string, string>): Promise<string[]> {
   return list.result.tools.map((t: any) => t.name).sort()
 }
 
-const CORE_TOOLS = ['find_callers', 'index_code', 'index_status', 'search_code', 'trace_call_chain']
+const CORE_TOOLS = ['doc_search', 'find_callers', 'index_code', 'index_status', 'search_code', 'trace_call_chain']
 
 describe('mcp stdio smoke', () => {
-  it('lists the five core tools when ADR is off', async () => {
+  it('lists the six core tools when ADR is off', async () => {
     expect(await listToolNames({ ADR_ENABLED: '' })).toEqual(CORE_TOOLS)
   }, 20000)
 
@@ -53,7 +53,7 @@ describe('mcp stdio smoke', () => {
   // ADR_ENABLED on, tools/list still answers.
   // Write tools are registered too: the write gate refuses at call time rather
   // than hiding a tool the user has switched on.
-  it('lists all thirteen tools once ADR_ENABLED is set', async () => {
+  it('lists all fourteen tools once ADR_ENABLED is set', async () => {
     expect(await listToolNames({ ADR_ENABLED: 'true' })).toEqual([
       ...CORE_TOOLS,
       'check_adr_consistency', 'create_adr', 'index_specs', 'list_adrs',

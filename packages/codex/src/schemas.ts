@@ -9,6 +9,13 @@ export const searchCodeSchema = {
   pathPrefix: z.string().optional().describe('限定子目录（相对工作区根）'),
 }
 
+export const docSearchSchema = {
+  query: z.string().describe('自然语言查询，如"库存表结构说明"'),
+  topK: z.number().int().positive().optional().describe('返回结果数，默认 5'),
+  path: z.string().optional().describe('工作区根目录，省略则自动发现'),
+  pathPrefix: z.string().optional().describe('限定子目录（相对工作区根）'),
+}
+
 export const indexCodeSchema = {
   mode: z.enum(['full', 'incremental']).optional().describe('默认 incremental'),
   path: z.string().optional().describe('工作区根目录，省略则自动发现'),

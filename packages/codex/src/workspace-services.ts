@@ -38,6 +38,7 @@ export class WorkspaceServiceCache {
       bm25RrfK: config.bm25RrfK,
       queryExpansion: config.queryExpansion,
       rerankConfig: { enabled: config.rerankEnabled, multiplier: config.rerankMultiplier },
+      docCollection: config.docCollection,
       logger: this.logger,
     })
 

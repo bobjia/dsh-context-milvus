@@ -1,6 +1,6 @@
 import type {
   SearchResult, IndexResult, IndexStatus, CallersResult, TraceResult,
-  AdrSearchResult, AdrListItem,
+  AdrSearchResult, AdrListItem, DocSearchResult,
 } from 'dsh-context-milvus-core'
 
 export type ErrorCode =
@@ -65,23 +65,60 @@ export function formatSearchResults(results: SearchResult[]): string {
     : body
 }
 
-export function formatIndexResult(result: IndexResult): string {
-  return [
+export function formatDocSearch(results: DocSearchResult[], message: string): string {
+  if (message) return `${message}\n未找到匹配的文档。`
+  if (results.length === 0) return '未找到匹配的文档。'
+
+  const body = results.map((item, i) => {
+    const kind = item.scoreKind ?? 'similarity'
+    return [
+      `[结果 ${i + 1}] 文件: ${item.filePath}, 第 ${item.startLine}-${item.endLine} 行 「${item.title || item.section || ''}」`,
+      kind === 'rrf' ? `排序: ${i + 1}/${results.length}` : `相关度: ${Number(item.score ?? 0).toFixed(4)}`,
+      ...(item.section ? [`章节: ${item.section}`] : []),
+      '内容:',
+      '```markdown',
+      item.content,
+      '```',
+    ].join('\n')
+  }).join('\n---\n')
+
+  return results.some((item) => (item.scoreKind ?? 'similarity') === 'rrf')
+    ? `${RRF_NOTE}\n${body}`
+    : body
+}
+
+export function formatIndexResult(
+  result: IndexResult & { docFilesIndexed?: number; docChunksIndexed?: number },
+): string {
+  const lines = [
     `索引完成 (${(result.durationMs / 1000).toFixed(1)}s)`,
     `  - 新增/修改: ${result.filesIndexed} 个文件, ${result.chunksIndexed} 个代码块`,
     `  - 已删除: ${result.filesRemoved} 个文件, ${result.chunksRemoved} 个代码块`,
     `  - 未变更跳过: ${result.filesSkipped} 个文件`,
-  ].join('\n')
+  ]
+  if (result.docFilesIndexed !== undefined) {
+    lines.push(`  - 文档新增/修改: ${result.docFilesIndexed} 个文件, ${result.docChunksIndexed ?? 0} 个文档块`)
+  }
+  return lines.join('\n')
 }
 
-export function formatStatus(status: IndexStatus): string {
-  return [
+export function formatStatus(
+  status: IndexStatus & { docTotalFiles?: number; docTotalChunks?: number },
+): string {
+  const lines = [
     '📊 索引状态',
     `  已索引文件: ${status.totalFiles}`,
     `  代码块总数: ${status.totalChunks}`,
     `  最后索引: ${status.lastIndexed || '从未索引'}`,
     `  支持的文件类型: ${status.indexedExtensions.join(', ')}`,
-  ].join('\n')
+  ]
+  if (status.docTotalFiles !== undefined) {
+    lines.push(
+      `  文档文件: ${status.docTotalFiles}`,
+      `  文档块: ${status.docTotalChunks ?? 0}`,
+    )
+  }
+  return lines.join('\n')
 }
 
 export function formatCallers(result: CallersResult): string {

@@ -1,10 +1,11 @@
 import * as path from 'node:path'
 import {
   runIndex, getIndexStatus, findCallers, traceChain,
-  type SearchResult, type PluginConfig, type HashTracker, type ImportResolver,
+  HashTracker, deriveDocTrackerPath, runDocIndex, getDocIndexStatus,
+  type SearchResult, type PluginConfig, type ImportResolver,
   type IndexResult, type IndexStatus, type Logger,
   type CallersResult, type TraceResult, type FindBySymbol, type RelationChunk,
-  type AdrBundle, type AdrSearchResult,
+  type AdrBundle, type AdrSearchResult, type DocSearchResult,
 } from 'dsh-context-milvus-core'
 import { resolveWorkspaceRoot, type WorkspaceSource } from './workspace-resolver.js'
 
@@ -14,6 +15,9 @@ export interface MilvusPort {
   /** Only needed by the ADR tools. */
   ensureAdrCollection?(): Promise<void>
   searchAdr?(query: string, topK: number, filters?: { status?: string; pathPrefix?: string }): Promise<AdrSearchResult[]>
+  /** Only needed by the document tools. */
+  ensureDocCollection?(): Promise<void>
+  searchDocs?(query: string, topK: number, pathPrefix?: string): Promise<DocSearchResult[]>
 }
 
 export interface HandlerServices {
@@ -108,7 +112,13 @@ export async function handleIndexCode(
   provider: ServiceProvider,
   logger: Logger,
   args: IndexCodeArgs,
-): Promise<{ root: string; source: WorkspaceSource; result: IndexResult }> {
+): Promise<{
+  root: string
+  source: WorkspaceSource
+  result: IndexResult
+  docFilesIndexed: number
+  docChunksIndexed: number
+}> {
   const { root, source } = resolveWorkspaceRoot(args.path)
   const services = await provider(root)
   const mode = args.mode ?? 'incremental'
@@ -117,20 +127,97 @@ export async function handleIndexCode(
     importResolver: services.importResolver,
     logger,
   })
-  logger.info('index_code done', { root, mode, filesIndexed: result.filesIndexed })
-  return { root, source, result }
+
+  let docFilesIndexed = 0
+  let docChunksIndexed = 0
+  if (services.config.docEnabled !== false) {
+    const docTracker = new HashTracker(deriveDocTrackerPath(root))
+    await docTracker.load().catch(() => {})
+    const docResult = await runDocIndex(services.config, services.milvus as any, docTracker, {
+      mode,
+      logger,
+    })
+    docFilesIndexed = docResult.filesIndexed
+    docChunksIndexed = docResult.chunksIndexed
+  }
+
+  logger.info('index_code done', { root, mode, filesIndexed: result.filesIndexed, docFilesIndexed })
+  return { root, source, result, docFilesIndexed, docChunksIndexed }
 }
 
 export async function handleIndexStatus(
   provider: ServiceProvider,
   logger: Logger,
   args: IndexStatusArgs,
-): Promise<{ root: string; source: WorkspaceSource; status: IndexStatus }> {
+): Promise<{
+  root: string
+  source: WorkspaceSource
+  status: IndexStatus & { docTotalFiles: number; docTotalChunks: number }
+}> {
   const { root, source } = resolveWorkspaceRoot(args.path)
   const services = await provider(root)
   const status = await getIndexStatus(services.config, services.tracker)
+  const docTracker = new HashTracker(deriveDocTrackerPath(root))
+  await docTracker.load().catch(() => {})
+  const docStatus = await getDocIndexStatus(docTracker)
   logger.debug('index_status done', { root })
-  return { root, source, status }
+  return {
+    root,
+    source,
+    status: {
+      ...status,
+      docTotalFiles: docStatus.totalFiles,
+      docTotalChunks: docStatus.totalChunks,
+    },
+  }
+}
+
+export interface DocSearchArgs {
+  query: string
+  topK?: number
+  path?: string
+  pathPrefix?: string
+}
+
+function isMissingCollectionError(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err)
+  return /collection.*not.*(?:exist|found)|not found.*collection|does not exist|不存在/i.test(message)
+}
+
+export async function handleDocSearch(
+  provider: ServiceProvider,
+  logger: Logger,
+  args: DocSearchArgs,
+): Promise<{ root: string; source: WorkspaceSource; results: DocSearchResult[]; message: string }> {
+  const { root, source } = resolveWorkspaceRoot(args.path)
+  const services = await provider(root)
+
+  if (services.config.docEnabled === false) {
+    return { root, source, results: [], message: '文档索引已关闭（设置 DOC_ENABLED=true 开启）' }
+  }
+
+  const docTracker = new HashTracker(deriveDocTrackerPath(root))
+  await docTracker.load().catch(() => {})
+  const docStatus = await getDocIndexStatus(docTracker)
+  if (docStatus.totalFiles === 0) {
+    return { root, source, results: [], message: '尚未索引文档，请先运行 index_code' }
+  }
+
+  const scope = args.pathPrefix ? path.join(root, args.pathPrefix) : root
+  const topK = args.topK ?? 5
+  let results: DocSearchResult[]
+  try {
+    await services.milvus.ensureDocCollection?.()
+    results = await services.milvus.searchDocs?.(args.query, topK, scope) ?? []
+  } catch (err) {
+    if (isMissingCollectionError(err)) {
+      return { root, source, results: [], message: '尚未索引文档，请先运行 index_code' }
+    }
+    throw err
+  }
+
+  logger.debug('doc_search done', { root, topK, count: results.length })
+  return { root, source, results, message: '' }
 }
 
 export interface FindCallersArgs {
