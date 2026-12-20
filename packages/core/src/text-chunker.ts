@@ -4,6 +4,7 @@
  * All chunkers share a hard 60,000-byte cap per chunk (Milvus VarChar(65535)
  * rejects longer values); oversized chunks are split further, never truncated.
  */
+import * as path from 'node:path'
 import type { CodeChunk } from './types.js'
 
 export const MAX_CHUNK_BYTES = 60000
@@ -363,4 +364,255 @@ export function chunkSql(filePath: string, content: string): CodeChunk[] {
     }
   }
   return splitOversizedChunks(chunks)
+}
+
+
+// ── XML ────────────────────────────────────────────────────────────────
+
+type XmlTokenKind = 'open' | 'self' | 'close' | 'comment' | 'cdata' | 'pi' | 'decl'
+
+interface XmlToken {
+  kind: XmlTokenKind
+  name: string
+  attrs: Record<string, string>
+  start: number
+  end: number
+  raw: string
+}
+
+/** Wrapper elements whose children are the real per-item chunks (pom.xml). */
+const XML_CONTAINER_TAGS = new Set([
+  'dependencies', 'dependencyManagement', 'plugins', 'pluginManagement',
+  'build', 'profiles', 'configuration', 'repositories', 'servers', 'exclusions',
+])
+
+/** Find the closing `>` of a tag, ignoring `>` inside quoted attribute values. */
+function findXmlTagEnd(content: string, start: number): number {
+  let quote: string | null = null
+  for (let i = start + 1; i < content.length; i++) {
+    const ch = content[i]
+    if (quote) {
+      if (ch === quote) quote = null
+    } else if (ch === '"' || ch === "'") {
+      quote = ch
+    } else if (ch === '>') {
+      return i
+    }
+  }
+  return -1
+}
+
+function parseXmlAttrs(rawTag: string, tagName: string): Record<string, string> {
+  const attrs: Record<string, string> = {}
+  const body = rawTag.slice(1 + tagName.length, rawTag.length - 1)
+  const re = /([A-Za-z_:][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g
+  let match: RegExpExecArray | null
+  while ((match = re.exec(body)) !== null) {
+    attrs[match[1]] = match[2] ?? match[3] ?? ''
+  }
+  return attrs
+}
+
+function tokenizeXml(content: string): XmlToken[] {
+  const tokens: XmlToken[] = []
+  let pos = 0
+  while (pos < content.length) {
+    const lt = content.indexOf('<', pos)
+    if (lt < 0) break
+
+    if (content.startsWith('<!--', lt)) {
+      const close = content.indexOf('-->', lt + 4)
+      const end = close < 0 ? content.length : close + 3
+      tokens.push({ kind: 'comment', name: '', attrs: {}, start: lt, end, raw: content.slice(lt, end) })
+      pos = end
+      continue
+    }
+    if (content.startsWith('<![CDATA[', lt)) {
+      const close = content.indexOf(']]>', lt + 9)
+      const end = close < 0 ? content.length : close + 3
+      tokens.push({ kind: 'cdata', name: '', attrs: {}, start: lt, end, raw: content.slice(lt, end) })
+      pos = end
+      continue
+    }
+    if (content.startsWith('<?', lt)) {
+      const close = content.indexOf('?>', lt + 2)
+      const end = close < 0 ? content.length : close + 2
+      tokens.push({ kind: 'pi', name: '', attrs: {}, start: lt, end, raw: content.slice(lt, end) })
+      pos = end
+      continue
+    }
+    if (content.startsWith('<!', lt)) {
+      const gt = findXmlTagEnd(content, lt)
+      const end = gt < 0 ? content.length : gt + 1
+      tokens.push({ kind: 'decl', name: '', attrs: {}, start: lt, end, raw: content.slice(lt, end) })
+      pos = end
+      continue
+    }
+
+    const gt = findXmlTagEnd(content, lt)
+    if (gt < 0) break
+    const raw = content.slice(lt, gt + 1)
+    const end = gt + 1
+
+    if (raw.startsWith('</')) {
+      const m = raw.match(/^<\/\s*([A-Za-z_][\w:.-]*)/)
+      tokens.push({ kind: 'close', name: m?.[1] ?? '', attrs: {}, start: lt, end, raw })
+    } else {
+      const m = raw.match(/^<([A-Za-z_][\w:.-]*)/)
+      if (!m) {
+        pos = end
+        continue
+      }
+      const name = m[1]
+      const selfClosing = /\/\s*>$/.test(raw)
+      tokens.push({
+        kind: selfClosing ? 'self' : 'open',
+        name,
+        attrs: parseXmlAttrs(raw, name),
+        start: lt,
+        end,
+        raw,
+      })
+    }
+    pos = end
+  }
+  return tokens
+}
+
+interface XmlChild {
+  open: number
+  close: number
+}
+
+function directXmlChildren(tokens: XmlToken[], matchClose: Map<number, number>, openIdx: number, closeIdx: number): XmlChild[] {
+  const children: XmlChild[] = []
+  for (let i = openIdx + 1; i < closeIdx; i++) {
+    const tok = tokens[i]
+    if (tok.kind === 'self') {
+      children.push({ open: i, close: i })
+    } else if (tok.kind === 'open') {
+      const close = matchClose.get(i)
+      if (close === undefined || close > closeIdx) continue
+      children.push({ open: i, close })
+      i = close
+    }
+  }
+  return children
+}
+
+function expandXmlChildren(tokens: XmlToken[], matchClose: Map<number, number>, children: XmlChild[]): XmlChild[] {
+  const out: XmlChild[] = []
+  for (const child of children) {
+    const tok = tokens[child.open]
+    if (
+      Boolean(tok.attrs.id) === false &&
+      XML_CONTAINER_TAGS.has(tok.name) &&
+      child.open !== child.close
+    ) {
+      const inner = directXmlChildren(tokens, matchClose, child.open, child.close)
+      if (inner.length > 0) {
+        out.push(...expandXmlChildren(tokens, matchClose, inner))
+        continue
+      }
+    }
+    out.push(child)
+  }
+  return out
+}
+
+function xmlElementName(tag: string, attrs: Record<string, string>, raw: string): string {
+  if (attrs.id) return attrs.id
+  const openEnd = raw.indexOf('>')
+  const closeStart = raw.lastIndexOf('</')
+  const inner = raw.slice(openEnd + 1, closeStart > openEnd ? closeStart : raw.length)
+  const child = inner.match(/<([A-Za-z_][\w:.-]*)\b[^>]*>([\s\S]*?)<\/\1>/)
+  if (child) {
+    const text = child[2].replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 40)
+    if (text) return `${child[1]}:${text}`
+  }
+  return tag
+}
+
+function lineLookup(content: string): (offset: number) => number {
+  const starts = [0]
+  for (let i = 0; i < content.length; i++) {
+    if (content[i] === '\n') starts.push(i + 1)
+  }
+  return (offset: number) => {
+    let lo = 0
+    let hi = starts.length - 1
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2)
+      if (starts[mid] <= offset) lo = mid
+      else hi = mid - 1
+    }
+    return lo + 1
+  }
+}
+
+/** Split an XML file into one chunk per direct child element of the root. */
+export function chunkXml(filePath: string, content: string): CodeChunk[] {
+  const tokens = tokenizeXml(content)
+  const rootIdx = tokens.findIndex((t) => t.kind === 'open' || t.kind === 'self')
+  if (rootIdx < 0) return []
+
+  const rootTok = tokens[rootIdx]
+  const matchClose = new Map<number, number>()
+  const stack: number[] = []
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i]
+    if (tok.kind === 'open') stack.push(i)
+    else if (tok.kind === 'close' && stack.length > 0) {
+      const openIdx = stack.pop()!
+      matchClose.set(openIdx, i)
+    }
+  }
+
+  const lineAt = lineLookup(content)
+  const namespace = rootTok.attrs.namespace
+  const namespaceLine = namespace ? `namespace: ${namespace}\n` : ''
+  const rawChunks: CodeChunk[] = []
+
+  const rootClose = matchClose.get(rootIdx)
+  let children: XmlChild[] = []
+  if (rootTok.kind === 'open' && rootClose !== undefined) {
+    children = expandXmlChildren(
+      tokens,
+      matchClose,
+      directXmlChildren(tokens, matchClose, rootIdx, rootClose),
+    )
+  }
+
+  if (children.length === 0) {
+    const stem = path.basename(filePath, path.extname(filePath))
+    const contentText = content.trim()
+    if (!contentText) return []
+    rawChunks.push({
+      filePath,
+      content: namespaceLine + contentText,
+      startLine: 1,
+      endLine: lineAt(content.length),
+      language: 'xml',
+      chunkType: rootTok.name,
+      name: stem,
+    })
+  } else {
+    for (const child of children) {
+      const openTok = tokens[child.open]
+      const closeTok = tokens[child.close]
+      const raw = content.slice(openTok.start, closeTok.end)
+      if (!raw.trim()) continue
+      rawChunks.push({
+        filePath,
+        content: namespaceLine + raw,
+        startLine: lineAt(openTok.start),
+        endLine: lineAt(Math.max(openTok.start, closeTok.end - 1)),
+        language: 'xml',
+        chunkType: openTok.name,
+        name: xmlElementName(openTok.name, openTok.attrs, raw),
+      })
+    }
+  }
+
+  return splitOversizedChunks(rawChunks)
 }
