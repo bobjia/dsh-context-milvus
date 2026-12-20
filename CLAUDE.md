@@ -37,8 +37,8 @@ This is a **private npm workspace** (`packages/*`) holding one retrieval engine 
 
 ```
 packages/core     dsh-context-milvus-core     framework-agnostic engine
-packages/dsh      dsh-context-milvus          DSH (Cordis) plugin adapter, 13 tools
-packages/codex    codex-context-milvus        MCP stdio server for OpenAI Codex, 5 tools (+8 ADR tools when ADR_ENABLED)
+packages/dsh      dsh-context-milvus          DSH (Cordis) plugin adapter, 14 tools
+packages/codex    codex-context-milvus        MCP stdio server for OpenAI Codex, 6 tools (+8 ADR tools when ADR_ENABLED)
 ```
 
 Dependency direction is one-way: `dsh` → `core` and `codex` → `core`. Adapters never import each other.
@@ -52,14 +52,16 @@ Dependency direction is one-way: `dsh` → `core` and `codex` → `core`. Adapte
 ```
 packages/core/src/
   index.ts             — public barrel (the only import surface for adapters)
-  config.ts            — getConfig(): overrides > env vars > defaults; deriveMerkleFilePath/deriveImportMapFilePath
-  types.ts             — all shared types, including the ADR types
-  milvus-service.ts    — Milvus client (collection init, hybrid search, insert/delete, ADR collection)
+  config.ts            — getConfig(): overrides > env vars > defaults; deriveMerkleFilePath/deriveImportMapFilePath/deriveDocTrackerPath
+  types.ts             — all shared types, including the ADR and document types
+  milvus-service.ts    — Milvus client (collection init, hybrid search, insert/delete, ADR + doc collections)
   embedding.ts         — OpenAI-compatible embedding client
   query-expansion.ts   — synonym expansion before embedding
   reranker.ts          — two-stage proportional rerank over a topK × multiplier pool
   indexer.ts           — runIndex(): walk → hash delta → chunk → embed → insert; getIndexStatus()
-  chunker.ts           — tree-sitter AST chunking + regex fallback
+  chunker.ts           — tree-sitter AST chunking + regex fallback; dispatches SQL/XML/YAML
+  text-chunker.ts      — structure-aware SQL/XML/YAML/Markdown chunkers (60,000-byte cap)
+  doc-indexer.ts       — runDocIndex()/getDocIndexStatus(): Markdown pipeline with its own tracker/limits
   merkle.ts            — HashTracker: SHA-256 per-file state, produces toIndex/toRemove/unchanged
   ignore-matcher.ts    — three-layer gitignore-style matching
   import-resolver.ts   — persistent import/export map for cross-file symbol resolution
@@ -84,15 +86,15 @@ preserving its historical behaviour.
 
 ### The DSH adapter (`packages/dsh/src/plugins/dsh-context-milvus/`)
 
-`index.ts` is the Cordis entry: `apply()` bootstraps services, installs the settings section, and registers **13 tools** — `search_code`, `index_code`, `index_status`, `find_callers`, `trace_call_chain` plus the 8 ADR tools (`search_adr`, `search_adr_by_file`, `create_adr`, `update_adr`, `list_adrs`, `load_constraints`, `check_adr_consistency`, `index_specs`). `tools.ts` and `adr-tools.ts` hold the tool definitions; every engine import goes through `dsh-context-milvus-core`.
+`index.ts` is the Cordis entry: `apply()` bootstraps services, installs the settings section, and registers **14 tools** — `search_code`, `doc_search`, `index_code`, `index_status`, `find_callers`, `trace_call_chain` plus the 8 ADR tools (`search_adr`, `search_adr_by_file`, `create_adr`, `update_adr`, `list_adrs`, `load_constraints`, `check_adr_consistency`, `index_specs`). `tools.ts` and `adr-tools.ts` hold the tool definitions; every engine import goes through `dsh-context-milvus-core`.
 
 Only the DSH-facing wrappers stay here: `adr-tools.ts` (the 8 tool definitions) and
 `constraint-injector.ts` (system prompt injection + per-step constraint re-injection).
 The engine behind them is in core.
 
-ADR is off by default (`adrEnabled: false`); enable it in the DSH settings panel. Milvus keeps ADR data in a separate `adr_embeddings` collection.
+ADR is off by default (`adrEnabled: false`); enable it in the DSH settings panel. Milvus keeps ADR data in a separate `adr_embeddings` collection and Markdown documents in `doc_embeddings` (`docEnabled` defaults to true).
 
-**Frozen public contract**: `packages/dsh/test/public-surface.spec.ts` pins all 13 tool names and the 27 `Config` keys, and `packages/dsh/package.json` keeps `main: dist/plugins/dsh-context-milvus/index.js`. Changing any of those requires updating that test deliberately — it exists to make such a change loud.
+**Frozen public contract**: `packages/dsh/test/public-surface.spec.ts` pins all 14 tool names and the 29 `Config` keys, and `packages/dsh/package.json` keeps `main: dist/plugins/dsh-context-milvus/index.js`. Changing any of those requires updating that test deliberately — it exists to make such a change loud.
 
 ### The Codex adapter (`packages/codex/src/`)
 
@@ -103,7 +105,7 @@ workspace-resolver.ts  — explicit path → nearest ancestor .git → cwd
 context.ts             — createStderrLogger(): stdout is reserved for JSON-RPC
 workspace-services.ts  — per-workspace service cache (config, Milvus, tracker, import resolver)
 result-format.ts       — text + structuredContent envelope, ErrorCode table, formatters
-handlers.ts            — the 5 code tool handlers, framework-free and unit-testable
+handlers.ts            — the 6 code/doc tool handlers, framework-free and unit-testable
 adr-handlers.ts        — the 8 ADR tool handlers (4 read-only, 4 write-capable)
 adr-gate.ts            — AdrError + the CONTEXT_MILVUS_ADR_WRITE write gate
 schemas.ts             — zod input schemas
@@ -119,7 +121,12 @@ The 8 ADR tools are registered **at startup only when `ADR_ENABLED` is set** —
 - **Config precedence**: adapter config (Cordis config, or MCP `env`) > environment variables > defaults. Authoritative mapping lives in `packages/core/src/config.ts`.
 - **Workspace isolation**: Merkle state and import maps are stored per workspace under `~/.milvus-index/`, keyed by a hash of the absolute path (`deriveMerkleFilePath()` / `deriveImportMapFilePath()`). An index built by one adapter is therefore reused by the other.
 - **Incremental indexing**: `HashTracker` compares current hashes against stored ones to produce a delta (toIndex / toRemove / unchanged); `mode: "full"` re-indexes everything and removes nothing.
-- **Ignore patterns**: `IgnoreMatcher` layers built-in defaults, codebase ignore files (.gitignore, .ignore, .xxxignore), and a global `~/.context/.contextignore`.
+- **Ignore patterns**: `IgnoreMatcher` layers built-in defaults, codebase ignore files (.gitignore, .ignore, .xxxignore), and a global `~/.context/.contextignore`. `build/` stays excluded by default; a workspace that wants `build/local/sql` opts in through `ignorePatterns`:
+  ```
+  !build,!build/,!build/local,!build/local/,!build/local/sql,!build/local/sql/,!build/local/sql/**
+  ```
+  Every directory level needs both the bare and trailing-slash negation, otherwise `IgnoreMatcher` prunes the whole tree before checking children.
+- **Markdown documents use a separate collection and tracker**: `doc_embeddings` + `deriveDocTrackerPath()` + `runDocIndex()` (own `LARGE_DOC_*` limits and checkpointing), so doc churn never touches `code_embeddings` or its Merkle state. SQL/XML/YAML stay in `code_embeddings` and are served by `search_code`; Markdown is only served by `doc_search`.
 - **Milvus schema**: `{id, vector, file_path, code_content, start_line, end_line, language, chunk_type, name}` with COSINE metric, plus a `sparse_vector` field in hybrid mode; `@zilliz/milvus2-sdk-node` (gRPC). Inserts batch at 100 rows, deletes are per-file. Legacy dense-only collections are renamed to `*_legacy_*` and recreated.
 - **stderr-only logging in the MCP adapter**, because MCP stdio reserves stdout for JSON-RPC.
 - **ESM everywhere**: `"type": "module"`, `target: ES2022`, `module/moduleResolution: NodeNext`, `strict: true`. Each package has its own `tsconfig.json` extending `tsconfig.base.json`.
@@ -140,6 +147,10 @@ The 8 ADR tools are registered **at startup only when `ADR_ENABLED` is set** —
 | Scala | .scala | tree-sitter |
 | Kotlin | .kt, .kts | tree-sitter |
 | PHP | .php | regex fallback |
+| SQL | .sql | structured (per statement) |
+| XML | .xml | structured (root's direct child elements) |
+| YAML | .yml, .yaml | structured (top-level keys) |
+| Markdown | .md | structured (heading sections); separate `doc_embeddings` collection, served by `doc_search`, **not** by `search_code` |
 
 ## Test structure
 

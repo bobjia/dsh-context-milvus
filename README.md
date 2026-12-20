@@ -31,9 +31,10 @@ A DSH plugin that provides semantic code search over a **Milvus** vector databas
 
 ## Features
 
-- **`search_code`** — Semantic code search: natural language query, returns matching code snippets
-- **`index_code`** — Index codebase: AST parsing + chunking → Embedding → Milvus storage
-- **`index_status`** — View index status: file count, last index time, hash statistics
+- **`search_code`** — Semantic code search: natural language query, returns matching code snippets (also covers SQL/XML/YAML assets)
+- **`doc_search`** — Semantic search over Markdown documents (README, design docs, schema docs) in a dedicated `doc_embeddings` collection
+- **`index_code`** — Index codebase: AST parsing + chunking → Embedding → Milvus storage (also indexes Markdown docs unless `docEnabled: false`)
+- **`index_status`** — View index status: file count, last index time, hash statistics, document counts
 - **`find_callers`** — Code relationship analysis (impact analysis): find all references to a symbol, with cross-file import resolution
 - **`trace_call_chain`** — Call chain tracing: BFS expansion from entry symbol (impact/dependency analysis), with cross-file resolution disambiguation
 - **Hybrid search** — BM25 keyword + vector semantic dual-path retrieval, RRF fusion, `hybridMode` toggle
@@ -52,7 +53,7 @@ A DSH plugin that provides semantic code search over a **Milvus** vector databas
 
 ## Codex CLI support
 
-The retrieval engine behind this plugin is published separately as `dsh-context-milvus-core`, so the same code also runs as a stdio **MCP server** for [OpenAI Codex CLI](https://github.com/openai/codex) (and any other MCP client) from the `codex-context-milvus` package. It exposes the five retrieval tools — `search_code`, `index_code`, `index_status`, `find_callers`, `trace_call_chain` — and shares the same Milvus collection and per-workspace index state as the DSH plugin. Start it with `ADR_ENABLED=true` and the 8 ADR decision-memory tools are registered as well; the four that write to disk stay gated behind `CONTEXT_MILVUS_ADR_WRITE`.
+The retrieval engine behind this plugin is published separately as `dsh-context-milvus-core`, so the same code also runs as a stdio **MCP server** for [OpenAI Codex CLI](https://github.com/openai/codex) (and any other MCP client) from the `codex-context-milvus` package. It exposes the six retrieval tools — `search_code`, `doc_search`, `index_code`, `index_status`, `find_callers`, `trace_call_chain` — and shares the same Milvus collection and per-workspace index state as the DSH plugin. Start it with `ADR_ENABLED=true` and the 8 ADR decision-memory tools are registered as well; the four that write to disk stay gated behind `CONTEXT_MILVUS_ADR_WRITE`.
 
 Shortest setup:
 
@@ -155,8 +156,9 @@ It is not a standalone MCP service, but a **DSH plugin** (Cordis Plugin) embedde
 
 | Tool | Function | Key Parameters |
 |------|----------|----------------|
-| `search_code` | Semantic code search | `query` (natural language), `topK` (result count), `path` (search scope) |
-| `index_code` | Index codebase | `mode` (full/incremental), `path` (target path) |
+| `search_code` | Semantic code search (code + SQL/XML/YAML) | `query` (natural language), `topK` (result count), `path` (search scope) |
+| `doc_search` | Semantic Markdown document search | `query` (natural language), `topK` (result count), `path` (search scope) |
+| `index_code` | Index codebase (and Markdown docs) | `mode` (full/incremental), `path` (target path) |
 | `index_status` | View index status | `path` (view per-workspace status) |
 | `search_adr` | Semantic ADR search | `query` (natural language), `status`, `topK` |
 | `search_adr_by_file` | Find ADRs by file path | `file_path` (code file path), `status` |
@@ -428,6 +430,8 @@ Edit `~/.dsh/profiles/<profile-name>/cordis.patch.yml` (same as above) and resta
 | `indexIgnoreDirs` | `INDEX_IGNORE_DIRS` | string | dist, build, target, vendor, ... | Directories to skip during scan |
 | `ignorePatterns` | `IGNORE_PATTERNS` | string (textarea) | empty | Custom gitignore-style ignore rules |
 | `merkleFilePath` | `MERKLE_FILE_PATH` | string | `~/.milvus-index/merkle-{name}-{hash}.json` | Merkle state file path |
+| `docEnabled` | `DOC_ENABLED` | boolean | `true` | Index and serve Markdown documents (`doc_search`) |
+| `docCollection` | `DOC_COLLECTION` | string | `doc_embeddings` | Milvus collection for document chunks |
 
 ---
 
@@ -465,9 +469,41 @@ Semantic code search. Automatically invoked when the user asks about code functi
 
 > **What `score` means depends on `hybridMode`** — `scoreKind` says which. With hybrid search on (the default) Milvus returns an **RRF fusion score**, roughly `1/(bm25RrfK + rank)`: it encodes *rank*, not similarity, sits near 0.016, and must not be read as a match percentage or compared against a cosine value. With `hybridMode: false` it is a real cosine similarity (typically 0.5–0.8). The rendered text follows suit: RRF results print `排序: N/M` instead of a relevance number, so a rank is never mistaken for match quality.
 
+### `doc_search`
+
+Semantic search over Markdown documents indexed into the separate `doc_embeddings` collection. Returns an object `{ results, message }`: `message` explains the disabled / never-indexed state instead of returning a silent empty list.
+
+**Parameters:**
+
+| Parameter | Type | Required | Default | Description |
+|-----------|------|----------|---------|-------------|
+| `query` | string | yes | — | Natural language query |
+| `topK` | number | no | 5 | Maximum results to return |
+| `path` | string | no | (configured root) | Workspace root / search scope (Codex also accepts `pathPrefix`) |
+
+**Return format:**
+
+```json
+{
+  "results": [
+    {
+      "filePath": "docs/db/stock.md",
+      "title": "Stock > Columns",
+      "section": "Columns",
+      "content": "| id | bigint | ... |",
+      "score": 0.7312,
+      "scoreKind": "similarity",
+      "startLine": 10,
+      "endLine": 24
+    }
+  ],
+  "message": ""
+}
+```
+
 ### `index_code`
 
-Index the codebase. Supports two modes:
+Index the codebase (and, unless `docEnabled: false`, the Markdown documents). Supports two modes:
 
 - **`full`** — Full index of all files
 - **`incremental`** — Incremental index (only changed files, based on Merkle hash)
@@ -628,8 +664,12 @@ The index key `file_path` is a **machine-absolute path**, and "already indexed" 
 | Scala | .scala | tree-sitter + regex fallback | class_definition, function_definition, trait_definition, object_definition, constructor_definition |
 | Kotlin | .kt, .kts | tree-sitter | function_declaration, class_declaration, object_declaration, companion_object, secondary_constructor, property_declaration, type_alias |
 | PHP | .php | regex fallback | function_definition, class_declaration, interface_declaration, trait_declaration, enum_declaration |
+| SQL | .sql | structured | sql_statement (one chunk per statement; semicolons inside strings/comments do not split) |
+| XML | .xml | structured | root's direct child elements (MyBatis `select`/`resultMap`, pom `dependency`); namespace prepended to content |
+| YAML | .yml, .yaml | structured | yaml_section (one per top-level key; long blocks subdivide at second-level keys) |
+| Markdown | .md | structured (separate `doc_embeddings`, `doc_search`) | markdown_section (one per heading section; `Stock > Columns` title path) |
 
-> All languages except PHP (regex-only), TypeScript/JavaScript, and Kotlin use tree-sitter AST parsing as the primary method. Python, Java, Go, Rust, C++, C#, and Scala automatically fall back to regex when tree-sitter parsing fails; **TypeScript / JavaScript / Kotlin have no regex fallback** — if tree-sitter parsing fails, the file is skipped (no index entry).
+> All languages except PHP (regex-only), TypeScript/JavaScript, and Kotlin use tree-sitter AST parsing as the primary method. Python, Java, Go, Rust, C++, C#, and Scala automatically fall back to regex when tree-sitter parsing fails; **TypeScript / JavaScript / Kotlin have no regex fallback** — if tree-sitter parsing fails, the file is skipped (no index entry). SQL/XML/YAML are hand-written structure-aware chunkers in the code index; all structured/Markdown chunks are capped at 60,000 bytes and split rather than truncated.
 
 ---
 
@@ -646,6 +686,16 @@ Three-layer gitignore-style file ignore rules, ensuring only the code files that
 ### Automatic hidden path protection
 
 Automatically ignores path segments starting with `.` (e.g., `.git/`, `.vscode/`, `.env`), preventing hidden directories and files from being indexed.
+
+### Opting into `build/` (e.g. `build/local/sql`)
+
+`build/` stays excluded by default. `IgnoreMatcher` prunes an ignored directory before testing its children, so re-including a subtree needs one negation per directory level — in both bare and trailing-slash form — plus the file glob:
+
+```yaml
+ignorePatterns: "!build,!build/,!build/local,!build/local/,!build/local/sql,!build/local/sql/,!build/local/sql/**"
+```
+
+A shorter pattern such as `build/local/sql` does not work (the parent `build` directory is still pruned). Your repository's `.gitignore` is applied after `ignorePatterns`, so paths it ignores stay excluded.
 
 ### Backward compatibility
 
@@ -724,9 +774,9 @@ After installation, go to the DSH Web interface (http://127.0.0.1:3080) **Settin
 
 ```
 ┌──────────────────────────────────────────┐  ┌──────────────────────────────────────┐
-│      DSH Agent / Web UI (13 tools)       │  │   OpenAI Codex CLI / any MCP client  │
-│  search_code │ index_code │ index_status │  │        (5 tools, MCP stdio)          │
-│  find_callers │ trace_call_chain         │  │  search_code │ index_code │ ...      │
+│      DSH Agent / Web UI (14 tools)       │  │   OpenAI Codex CLI / any MCP client  │
+│  search_code │ doc_search │ index_code   │  │        (6 tools, MCP stdio)          │
+│  find_callers │ trace_call_chain         │  │  search_code │ doc_search │ ...      │
 │  8 × ADR tools (decision memory)         │  │   ADR tools need ADR_ENABLED         │
 └────────────────────┬─────────────────────┘  └───────────────────┬──────────────────┘
                      │                                            │
@@ -738,7 +788,8 @@ After installation, go to the DSH Web interface (http://127.0.0.1:3080) **Settin
                                           ▼
                     packages/core — dsh-context-milvus-core (framework-agnostic)
    ┌──────────────────────────────────────────────────────────────────────────────┐
-   │  chunker (AST+regex) → embedding → milvus-service        merkle (SHA-256 Δ)  │
+   │  chunker (AST+regex) + text-chunker → embedding → milvus-service            │
+   │  merkle (SHA-256 Δ) · doc-indexer (Markdown → doc_embeddings)                │
    │  code-relations (BFS findCallers/traceChain)             import-resolver     │
    │  query-expansion → reranker                              ignore-matcher (3层) │
    │  telemetry (JSONL, enabled by default)                   logger port         │
@@ -770,14 +821,16 @@ index.ts (barrel)
   ├── code-relations.ts — Code relationship analysis engine (BFS call chain + dedup)
   │     └── import-resolver.ts — Cross-file Import Map (tree-sitter AST import/export scan)
   ├── ignore-matcher.ts — gitignore-style pattern matching (file exclusion)
-  └── indexer.ts    — Indexing pipeline orchestration
-        └── chunker.ts — tree-sitter AST chunking + regex fallback (references extraction + language import/export config)
+  ├── indexer.ts    — Code indexing pipeline orchestration
+  │     └── chunker.ts — tree-sitter AST chunking + regex fallback (references + import/export config)
+  ├── text-chunker.ts — structured SQL/XML/YAML/Markdown chunkers (60,000-byte cap)
+  └── doc-indexer.ts — Markdown pipeline (doc collection, own tracker/limits/checkpoints)
 ```
 
 DSH adapter (`packages/dsh/src/plugins/dsh-context-milvus/`):
 
 ```
-index.ts        — Cordis entry: bootstrap, settings panel, register 13 tools
+index.ts        — Cordis entry: bootstrap, settings panel, register 14 tools
 tools.ts        — DSH tool definitions, formatting, workspace-aware tracker creation
 adr-frontmatter.ts — YAML frontmatter parsing
 adr-chunker.ts     — Markdown section chunking
@@ -788,7 +841,7 @@ adr-tools.ts       — 8 ADR tools
 constraint-injector.ts — System prompt injection + re-injection
 ```
 
-Codex adapter (`packages/codex/src/`): `workspace-resolver.ts` → `context.ts` (stderr logger) → `workspace-services.ts` (per-root cache) → `handlers.ts` (5 tools) → `server.ts` (MCP wiring) + `result-format.ts` / `schemas.ts`, plus `init-wizard.ts` and `doctor.ts` for the CLI.
+Codex adapter (`packages/codex/src/`): `workspace-resolver.ts` → `context.ts` (stderr logger) → `workspace-services.ts` (per-root cache) → `handlers.ts` (6 tools) → `server.ts` (MCP wiring) + `result-format.ts` / `schemas.ts`, plus `init-wizard.ts` and `doctor.ts` for the CLI.
 
 ---
 
