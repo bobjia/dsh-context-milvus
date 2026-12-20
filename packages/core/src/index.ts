@@ -44,3 +44,6 @@ export { createAdrBundle } from './adr-bundle.js'
 export type { AdrBundle, AdrTitle } from './adr-bundle.js'
 export { runIndexCli, parseCliArgs, CLI_USAGE } from './cli.js'
 export type { CliIo } from './cli.js'
+export { runDocIndex, getDocIndexStatus, scanDocFiles,
+         LARGE_DOC_FILE_LIMIT, LARGE_DOC_BYTE_LIMIT } from './doc-indexer.js'
+export type { DocIndexResult, DocCorpusScan } from './doc-indexer.js'
