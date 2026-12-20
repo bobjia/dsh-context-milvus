@@ -12,7 +12,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { MilvusService } from 'dsh-context-milvus-core'
 import type { PluginConfig } from 'dsh-context-milvus-core'
-import { deriveMerkleFilePath, deriveImportMapFilePath, toPosixPath } from 'dsh-context-milvus-core'
+import { deriveMerkleFilePath, deriveImportMapFilePath, deriveDocTrackerPath, toPosixPath } from 'dsh-context-milvus-core'
 import { HashTracker } from 'dsh-context-milvus-core'
 import { ImportResolver } from 'dsh-context-milvus-core'
 import {
@@ -20,6 +20,7 @@ import {
   LARGE_WORKSPACE_FILE_LIMIT, LARGE_WORKSPACE_BYTE_LIMIT,
 } from 'dsh-context-milvus-core'
 import { runAdrIndex, getAdrIndexStatus as getAdrIndexStatusFn } from 'dsh-context-milvus-core'
+import { runDocIndex, getDocIndexStatus as getDocIndexStatusFn } from 'dsh-context-milvus-core'
 import { findCallers, traceChain } from 'dsh-context-milvus-core'
 import type { FindBySymbol } from 'dsh-context-milvus-core'
 import { createTelemetry, sanitizeQuery } from 'dsh-context-milvus-core'
@@ -69,6 +70,38 @@ function formatSearchResults(value: any[]): string {
     : body
 }
 
+/** Format document search results for model consumption */
+function formatDocSearchResults(value: any): string {
+  const results: any[] = value.results ?? []
+  const message = typeof value.message === 'string' ? value.message : ''
+  if (results.length === 0) {
+    if (message) return message
+    return '未找到匹配的文档。'
+  }
+
+  const body = results.map((item: any, i: number) => {
+    const kind = item.scoreKind ?? 'similarity'
+    return [
+      `[结果 ${i + 1}] 文件: ${item.filePath}, 第 ${item.startLine}-${item.endLine} 行 「${item.title || item.section || ''}」`,
+      kind === 'rrf' ? `排序: ${i + 1}/${results.length}` : `相关度: ${Number(item.score ?? 0).toFixed(4)}`,
+      ...(item.section ? [`章节: ${item.section}`] : []),
+      '内容:',
+      '```markdown',
+      item.content,
+      '```',
+    ].join('\n')
+  }).join('\n---\n')
+  const withNote = results.some((item: any) => (item.scoreKind ?? 'similarity') === 'rrf')
+    ? `${RRF_NOTE}\n${body}`
+    : body
+  return message ? `${message}\n${withNote}` : withNote
+}
+
+function isMissingCollectionError(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err)
+  return /collection.*not.*(?:exist|found)|not found.*collection|does not exist|不存在/i.test(message)
+}
+
 /** Format index result for model consumption */
 function formatIndexResult(result: any): string {
   const lines = [
@@ -79,6 +112,9 @@ function formatIndexResult(result: any): string {
   ]
   if (result.adrFilesIndexed !== undefined) {
     lines.push(`  - ADR 新增/修改: ${result.adrFilesIndexed} 个文件, ${result.adrChunksIndexed} 个代码块`)
+  }
+  if (result.docFilesIndexed !== undefined) {
+    lines.push(`  - 文档新增/修改: ${result.docFilesIndexed} 个文件, ${result.docChunksIndexed} 个文档块`)
   }
   return lines.join('\n')
 }
@@ -272,6 +308,110 @@ export function registerTools(
     }),
   )
 
+  // ── doc_search ────────────────────────────────────────────────────────
+
+  ctx.tools.register(
+    defineTool({
+      name: 'doc_search',
+      description:
+        '在 Markdown 文档中做语义搜索（README、设计文档、数据库表结构说明等）。' +
+        '当用户询问文档性内容或需要查找业务/表结构说明时使用。',
+
+      parameters: {
+        query: {
+          type: 'string',
+          required: true,
+          description: '自然语言查询，例如："库存表结构说明"',
+        },
+        topK: {
+          type: 'number',
+          description: '返回最相关的结果数量，默认为 5。',
+        },
+        path: {
+          type: 'string',
+          description:
+            '指定要搜索的路径范围，留空则自动使用当前 DSH 工作区目录。',
+        },
+      },
+
+      output: {
+        schema: {
+          type: 'object',
+          properties: {
+            results: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  filePath: { type: 'string' },
+                  title: { type: 'string' },
+                  section: { type: 'string' },
+                  content: { type: 'string' },
+                  score: { type: 'number' },
+                  scoreKind: { type: 'string' },
+                  startLine: { type: 'number' },
+                  endLine: { type: 'number' },
+                },
+                additionalProperties: false,
+              },
+            },
+            message: { type: 'string' },
+          },
+          additionalProperties: false,
+        },
+        render: (_args: any, value: any) => {
+          return [{ type: 'text' as const, text: formatDocSearchResults(value) }]
+        },
+      },
+
+      async execute(params: any, exec?: any) {
+        const started = Date.now()
+        const config = resolveConfig()
+        const query = params.query
+        const topK = params.topK ?? 5
+        const scope = resolvePath(params, exec)
+
+        if (config.docEnabled === false) {
+          return { results: [], message: '文档索引已关闭（设置 docEnabled / DOC_ENABLED 开启）' }
+        }
+
+        const docTracker = new HashTracker(deriveDocTrackerPath(scope))
+        await docTracker.load().catch(() => {})
+        const status = await getDocIndexStatusFn(docTracker)
+        if (status.totalFiles === 0) {
+          return { results: [], message: '尚未索引文档，请先运行 index_code' }
+        }
+
+        const milvus = resolveMilvus()
+        let results: any[]
+        try {
+          await milvus.ensureDocCollection()
+          results = await milvus.searchDocs(query, topK, scope)
+        } catch (err) {
+          if (isMissingCollectionError(err)) {
+            return { results: [], message: '尚未索引文档，请先运行 index_code' }
+          }
+          throw err
+        }
+
+        telemetry.log({
+          ts: new Date().toISOString(),
+          tool: 'doc_search',
+          query: sanitizeQuery(query),
+          topK,
+          path: scope ?? '',
+          resultCount: results.length,
+          topScore: results.length > 0 ? results[0].score : null,
+          scoreKind: results.length > 0 ? (results[0].scoreKind ?? 'similarity') : null,
+          bm25RrfK: config.bm25RrfK,
+          durationMs: Date.now() - started,
+        })
+
+        return { results, message: '' }
+      },
+    }),
+  )
+
   // ── index_code ────────────────────────────────────────────────────────
 
   ctx.tools.register(
@@ -307,6 +447,8 @@ export function registerTools(
             durationMs: { type: 'number' },
             adrFilesIndexed: { type: 'number' },
             adrChunksIndexed: { type: 'number' },
+            docFilesIndexed: { type: 'number' },
+            docChunksIndexed: { type: 'number' },
             // Large-workspace deferral: nothing was indexed this call.
             deferred: { type: 'boolean' },
             workspaceFiles: { type: 'number' },
@@ -427,6 +569,34 @@ export function registerTools(
           progress(`  ADR 索引: ${adrResult.filesIndexed} 个文件, ${adrResult.chunksIndexed} 个代码块`)
         }
 
+        // After code indexing, run the document index unless explicitly disabled.
+        let docFilesIndexed: number | undefined
+        let docChunksIndexed: number | undefined
+        let docDeferredFields: Record<string, unknown> = {}
+        if (effectiveConfig.docEnabled !== false) {
+          const docTracker = new HashTracker(deriveDocTrackerPath(effectiveConfig.indexRoot))
+          await docTracker.load().catch(() => {})
+          const docResult = await runDocIndex(effectiveConfig, milvus, docTracker, {
+            mode,
+            progress,
+            deferLargeWorkspace: true,
+          })
+          docFilesIndexed = docResult.filesIndexed
+          docChunksIndexed = docResult.chunksIndexed
+          if (docResult.deferred) {
+            docDeferredFields = {
+              deferred: true,
+              workspaceFiles: docResult.workspaceFiles,
+              workspaceBytes: docResult.workspaceBytes,
+              pendingFiles: docResult.pendingFiles,
+              pendingBytes: docResult.pendingBytes,
+              nextCommand: buildIndexCommand(effectiveConfig.indexRoot, { mode }),
+            }
+          } else {
+            progress(`  文档索引: ${docResult.filesIndexed} 个文件, ${docResult.chunksIndexed} 个文档块`)
+          }
+        }
+
         telemetry.log({
           ts: new Date().toISOString(),
           tool: 'index_code',
@@ -441,6 +611,8 @@ export function registerTools(
         return {
           ...codeResult,
           ...(adrFilesIndexed !== undefined ? { adrFilesIndexed, adrChunksIndexed } : {}),
+          ...(docFilesIndexed !== undefined ? { docFilesIndexed, docChunksIndexed } : {}),
+          ...docDeferredFields,
         }
       },
     }),
@@ -478,6 +650,8 @@ export function registerTools(
             // ADR's getAdrIndexStatus() returns '' (not null) when never indexed,
             // so a plain `string` constraint already accepts both cases.
             adrLastIndexed: { type: 'string' },
+            docTotalFiles: { type: 'number' },
+            docTotalChunks: { type: 'number' },
           },
           additionalProperties: false,
         },
@@ -495,6 +669,12 @@ export function registerTools(
               `  ADR 决策记录: ${v.adrTotalAdrs} 个`,
               `  Active ADR: ${v.adrActiveAdrs} 个`,
               `  ADR 最后索引: ${v.adrLastIndexed || '从未索引'}`,
+            )
+          }
+          if (v.docTotalFiles !== undefined) {
+            lines.push(
+              `  文档文件: ${v.docTotalFiles}`,
+              `  文档块: ${v.docTotalChunks ?? 0}`,
             )
           }
           return [{ type: 'text' as const, text: lines.join('\n') }]
@@ -532,6 +712,12 @@ export function registerTools(
           v.adrActiveAdrs = adrStatus.activeAdrs
           v.adrLastIndexed = adrStatus.lastIndexed
         }
+
+        const docTracker = new HashTracker(deriveDocTrackerPath(effectiveConfig.indexRoot))
+        await docTracker.load().catch(() => {})
+        const docStatus = await getDocIndexStatusFn(docTracker)
+        v.docTotalFiles = docStatus.totalFiles
+        v.docTotalChunks = docStatus.totalChunks
 
         telemetry.log({
           ts: new Date().toISOString(),

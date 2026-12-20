@@ -467,6 +467,7 @@ describe('registerTools - index_code adr config', () => {
     milvus = {
       ensureCollection: jest.fn().mockResolvedValue(undefined),
       ensureAdrCollection: jest.fn().mockResolvedValue(undefined),
+      ensureDocCollection: jest.fn().mockResolvedValue(undefined),
       search: jest.fn().mockResolvedValue([]),
     }
     tracker = new MockHashTracker('/tmp/test')

@@ -225,6 +225,18 @@ export const Config = z.object({
     .description('实现计划文档目录（相对 indexRoot）')
     .volatile(),
 
+  /** 启用 Markdown 文档索引 */
+  docEnabled: z.boolean()
+    .default(true)
+    .description('启用 Markdown 文档索引（doc_search 工具）')
+    .volatile(),
+
+  /** 文档 Milvus 集合名称 */
+  docCollection: z.string()
+    .default('doc_embeddings')
+    .description('Milvus 集合名称，用于存储文档向量')
+    .volatile(),
+
   /** 启用本地遥测统计（写入 JSONL，默认开启） */
   telemetryEnabled: z.boolean()
     .default(true)
@@ -254,6 +266,7 @@ function serviceSignature(c: PluginConfig): string {
     c.milvusAddress,
     c.milvusToken ?? '',
     c.milvusCollection,
+    c.docCollection,
     c.milvusDim,
     c.hybridMode,
     c.bm25RrfK,
@@ -348,6 +361,7 @@ export async function apply(ctx: Context, config?: CordisConfig) {
       bm25RrfK: cfg.bm25RrfK,
       queryExpansion: cfg.queryExpansion,
       rerankConfig: { enabled: cfg.rerankEnabled, multiplier: cfg.rerankMultiplier },
+      docCollection: cfg.docCollection,
     })
     milvusSignature = signature
 

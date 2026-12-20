@@ -93,7 +93,7 @@ async function loadGlobalIgnoreFile(): Promise<string[]> {
 async function buildIgnoreMatcher(config: PluginConfig): Promise<IgnoreMatcher> {
   const matcher = new IgnoreMatcher([
     ...DEFAULT_IGNORE_PATTERNS,
-    ...config.ignorePatterns,
+    ...(config.ignorePatterns ?? []),
   ])
   for (const ignoreFile of await findIgnoreFiles(config.indexRoot)) {
     matcher.addPatterns(await readIgnoreFile(ignoreFile))

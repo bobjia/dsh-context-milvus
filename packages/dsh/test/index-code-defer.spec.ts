@@ -81,7 +81,7 @@ const baseConfig = {
 
 function indexCodeDef() {
   mockRegister.mockClear()
-  registerTools(makeCtx(), () => baseConfig as any, () => ({}) as any, () => new MockHashTracker('x') as any, undefined)
+  registerTools(makeCtx(), () => baseConfig as any, () => ({ ensureDocCollection: jest.fn(async () => {}) }) as any, () => new MockHashTracker('x') as any, undefined)
   return mockRegister.mock.calls.find((c: any) => c[0].name === 'index_code')?.[0]
 }
 
@@ -200,7 +200,7 @@ describe('index_code large-workspace deferral', () => {
 
     mockRegister.mockClear()
     registerTools(
-      makeCtx(), () => baseConfig as any, () => ({}) as any, () => tracker as any, undefined,
+      makeCtx(), () => baseConfig as any, () => ({ ensureDocCollection: jest.fn(async () => {}) }) as any, () => tracker as any, undefined,
     )
     const def = mockRegister.mock.calls.find((c: any) => c[0].name === 'index_code')?.[0]
 

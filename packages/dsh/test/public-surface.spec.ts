@@ -8,7 +8,7 @@ const SRC = path.resolve(HERE, '../src/plugins/dsh-context-milvus')
 const EXPECTED_TOOLS = [
   'search_code', 'index_code', 'index_status', 'find_callers', 'trace_call_chain',
   'search_adr', 'search_adr_by_file', 'create_adr', 'update_adr', 'list_adrs',
-  'load_constraints', 'check_adr_consistency', 'index_specs',
+  'load_constraints', 'check_adr_consistency', 'index_specs', 'doc_search',
 ].sort()
 
 function toolNames(file: string): string[] {
@@ -23,7 +23,7 @@ const EXPECTED_CONFIG_KEYS = [
   'queryExpansion', 'rerankEnabled', 'rerankMultiplier', 'indexIgnoreDirs',
   'merkleFilePath', 'ignorePatterns', 'adrEnabled', 'adrRoot', 'adrCollection',
   'adrConstraintReinjectEvery', 'adrSystemPrompt', 'specRoot', 'planRoot',
-  'telemetryEnabled', 'telemetryFile',
+  'telemetryEnabled', 'telemetryFile', 'docEnabled', 'docCollection',
 ].sort()
 
 describe('dsh public surface', () => {
@@ -45,7 +45,7 @@ describe('dsh public surface', () => {
     ).toBe(true)
   })
 
-  it('keeps all 13 tool names', () => {
+  it('keeps all 14 tool names', () => {
     const names = [...toolNames('tools.ts'), ...toolNames('adr-tools.ts')]
     expect([...new Set(names)].sort()).toEqual(EXPECTED_TOOLS)
   })

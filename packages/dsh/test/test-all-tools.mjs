@@ -262,11 +262,12 @@ const mockCtx = {
 }
 
 registerTools(mockCtx, config, milvus, tracker)
-assert(registeredTools.length === 3, `registerTools: 注册了 ${registeredTools.length} 个工具`)
+assert(registeredTools.length === 4, `registerTools: 注册了 ${registeredTools.length} 个工具`)
 const toolNames = registeredTools.map(t => t.name).sort()
-assert(toolNames[0] === 'index_code', 'registerTools: index_code 已注册')
-assert(toolNames[1] === 'index_status', 'registerTools: index_status 已注册')
-assert(toolNames[2] === 'search_code', 'registerTools: search_code 已注册')
+assert(toolNames.includes('index_code'), 'registerTools: index_code 已注册')
+assert(toolNames.includes('index_status'), 'registerTools: index_status 已注册')
+assert(toolNames.includes('search_code'), 'registerTools: search_code 已注册')
+assert(toolNames.includes('doc_search'), 'registerTools: doc_search 已注册')
 assert(typeof registeredTools[0].execute === 'function', 'registerTools: 每个工具都有 execute 函数')
 const firstTool = registeredTools[0]
 const hasRender = typeof firstTool.render === 'function' ||
