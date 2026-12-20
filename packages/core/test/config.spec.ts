@@ -1,8 +1,8 @@
-import { getConfig, deriveMerkleFilePath } from '../src/config.js'
+import { getConfig, deriveMerkleFilePath, deriveDocTrackerPath } from '../src/config.js'
 import path from 'path'
 import os from 'os'
 
-const KEYS = ['ADR_ENABLED', 'ADR_ROOT', 'ADR_COLLECTION']
+const KEYS = ['ADR_ENABLED', 'ADR_ROOT', 'ADR_COLLECTION', 'DOC_ENABLED', 'DOC_COLLECTION']
 const saved: Record<string, string | undefined> = {}
 
 beforeEach(() => {
@@ -86,5 +86,34 @@ describe('empty-string path fields fall back to their derived defaults', () => {
   it('real paths still win over the derived defaults', () => {
     expect(getConfig({ indexRoot: '/tmp/ws', merkleFilePath: '/tmp/custom.json' }).merkleFilePath).toBe('/tmp/custom.json')
     expect(getConfig({ telemetryFile: '/tmp/t.jsonl' }).telemetryFile).toBe('/tmp/t.jsonl')
+  })
+})
+
+
+describe('document pipeline config', () => {
+  it('defaults document indexing on with the stock collection name', () => {
+    const c = getConfig()
+    expect(c.docEnabled).toBe(true)
+    expect(c.docCollection).toBe('doc_embeddings')
+  })
+
+  it('reads DOC_ENABLED and DOC_COLLECTION from the environment', () => {
+    process.env.DOC_ENABLED = 'false'
+    process.env.DOC_COLLECTION = 'team_docs'
+    const c = getConfig()
+    expect(c.docEnabled).toBe(false)
+    expect(c.docCollection).toBe('team_docs')
+  })
+
+  it('treats an absent docEnabled as enabled, not as false', () => {
+    // A run-config.json written before this feature has no docEnabled field.
+    expect(getConfig({ indexRoot: '/tmp/x' }).docEnabled).toBe(true)
+    expect(getConfig({ indexRoot: '/tmp/x', docEnabled: false }).docEnabled).toBe(false)
+  })
+
+  it('derives a per-workspace doc tracker path', () => {
+    const p = deriveDocTrackerPath('/tmp/ws')
+    expect(p).toContain('doc-merkle-')
+    expect(p).not.toContain('/merkle-')
   })
 })

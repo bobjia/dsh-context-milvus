@@ -224,3 +224,34 @@ export interface LargeWorkspaceLimits {
   files?: number
   bytes?: number
 }
+
+/** 文档块（Markdown 章节） */
+export interface DocChunk {
+  filePath: string
+  content: string
+  startLine: number
+  endLine: number
+  title: string
+  section: string
+}
+
+/** 文档搜索结果 */
+export interface DocSearchResult {
+  filePath: string
+  title: string
+  section: string
+  content: string
+  score: number
+  /** 缺失时视为 'similarity'。 */
+  scoreKind?: ScoreKind
+  startLine: number
+  endLine: number
+}
+
+/** 文档索引状态 */
+export interface DocIndexStatus {
+  totalFiles: number
+  totalChunks: number
+  /** ISO timestamp; null when never indexed (lossless JSON). */
+  lastIndexed: string | null
+}

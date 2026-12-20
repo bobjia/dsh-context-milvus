@@ -73,6 +73,11 @@ export interface CordisConfig {
   specRoot?: string
   /** 实现计划目录（相对 indexRoot） */
   planRoot?: string
+
+  /** 启用 Markdown 文档索引 */
+  docEnabled?: boolean
+  /** Milvus 集合名称，用于存储文档向量 */
+  docCollection?: string
 }
 
 /** Resolved runtime config (all fields have values) */
@@ -102,6 +107,8 @@ export interface PluginConfig {
   adrSystemPrompt: string
   specRoot: string
   planRoot: string
+  docEnabled: boolean
+  docCollection: string
 }
 
 /** Default file extensions to index, keyed by language */
@@ -245,6 +252,11 @@ export function deriveAdrTrackerPath(adrRoot: string): string {
   return deriveMerkleFilePath(adrRoot).replace('merkle', 'adr-merkle')
 }
 
+/** Derive the per-workspace document hash-tracker state file path. */
+export function deriveDocTrackerPath(indexRoot: string): string {
+  return deriveMerkleFilePath(indexRoot).replace('merkle', 'doc-merkle')
+}
+
 /** Parse a tri-state env flag: undefined means "not configured". */
 function parseBoolEnv(value: string | undefined): boolean | undefined {
   if (value === undefined || value.trim() === '') return undefined
@@ -327,5 +339,7 @@ export function getConfig(overrides?: CordisConfig): PluginConfig {
     adrSystemPrompt: overrides?.adrSystemPrompt ?? '',
     specRoot: overrides?.specRoot ?? process.env.SPEC_ROOT ?? 'docs/superpowers/specs',
     planRoot: overrides?.planRoot ?? process.env.PLAN_ROOT ?? 'docs/superpowers/plans',
+    docEnabled: overrides?.docEnabled ?? (parseBoolEnv(process.env.DOC_ENABLED) ?? true),
+    docCollection: overrides?.docCollection ?? process.env.DOC_COLLECTION ?? 'doc_embeddings',
   }
 }
