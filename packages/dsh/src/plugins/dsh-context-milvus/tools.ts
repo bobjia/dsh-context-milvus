@@ -375,9 +375,24 @@ export function registerTools(
           return { results: [], message: '文档索引已关闭（设置 docEnabled / DOC_ENABLED 开启）' }
         }
 
-        const docTracker = new HashTracker(deriveDocTrackerPath(scope))
+        let docTracker = new HashTracker(deriveDocTrackerPath(scope))
         await docTracker.load().catch(() => {})
-        const status = await getDocIndexStatusFn(docTracker)
+        let status = await getDocIndexStatusFn(docTracker)
+        if (status.totalFiles === 0) {
+          // `path` is a search prefix (a subdirectory is valid), while the doc
+          // tracker lives at the indexed workspace root. Fall back to that root
+          // before concluding nothing has been indexed.
+          const workspaceRoot = resolveWorkspaceRoot(config, exec, startupCwd)
+          if (workspaceRoot !== scope) {
+            const rootTracker = new HashTracker(deriveDocTrackerPath(workspaceRoot))
+            await rootTracker.load().catch(() => {})
+            const rootStatus = await getDocIndexStatusFn(rootTracker)
+            if (rootStatus.totalFiles > 0) {
+              docTracker = rootTracker
+              status = rootStatus
+            }
+          }
+        }
         if (status.totalFiles === 0) {
           return { results: [], message: '尚未索引文档，请先运行 index_code' }
         }

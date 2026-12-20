@@ -114,6 +114,21 @@ describe('DSH doc_search and document indexing', () => {
     expect(out.results).toHaveLength(1)
   })
 
+  it('falls back to the workspace-root tracker when path is a subdirectory prefix', async () => {
+    mockGetDocIndexStatus
+      .mockResolvedValueOnce({ totalFiles: 0, totalChunks: 0, lastIndexed: null })
+      .mockResolvedValueOnce({ totalFiles: 3, totalChunks: 9, lastIndexed: '2026-12-17T00:00:00.000Z' })
+    milvus.searchDocs.mockResolvedValue([{
+      filePath: '/tmp/ws/docs/a.md', title: 'T', section: 'S', content: 'c',
+      score: 0.5, startLine: 1, endLine: 2,
+    }])
+    register()
+    const out = await toolDef('doc_search').execute({ query: 'q', path: '/tmp/ws/docs' })
+    expect(out.message).toBe('')
+    expect(out.results).toHaveLength(1)
+    expect(milvus.searchDocs).toHaveBeenCalledWith('q', 5, '/tmp/ws/docs')
+  })
+
   it('says why it is disabled when docEnabled is false', async () => {
     config.docEnabled = false
     register()
