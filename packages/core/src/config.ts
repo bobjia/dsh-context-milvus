@@ -118,6 +118,9 @@ export const DEFAULT_EXTENSIONS: Record<string, string[]> = {
   csharp: ['.cs'],
   scala: ['.scala'],
   kotlin: ['.kt', '.kts'],
+  sql: ['.sql'],
+  xml: ['.xml'],
+  yaml: ['.yml', '.yaml'],
 }
 
 /** Default directory names to ignore during indexing */

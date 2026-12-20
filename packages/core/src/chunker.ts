@@ -12,6 +12,7 @@
 import * as path from 'node:path'
 import { createRequire } from 'node:module'
 import type { LanguageConfig, CodeChunk } from './types.js'
+import { chunkSql, chunkXml, chunkYaml } from './text-chunker.js'
 
 const require = createRequire(import.meta.url)
 
@@ -368,6 +369,9 @@ const LANGUAGES: LanguageDef[] = [
     },
     loadTs: () => require('@tree-sitter-grammars/tree-sitter-kotlin'),
   },
+  { config: { name: 'sql', extensions: ['.sql'], chunkNodeTypes: [] } },
+  { config: { name: 'xml', extensions: ['.xml'], chunkNodeTypes: [] } },
+  { config: { name: 'yaml', extensions: ['.yml', '.yaml'], chunkNodeTypes: [] } },
 ]
 
 // Build extension → config map
@@ -903,6 +907,11 @@ export async function chunkCode(filePath: string, content: string, ext: string, 
   if (!def) throw new Error(`Unsupported file extension: ${ext}`)
 
   const contextLines = options?.contextLines ?? 0
+
+  // Hand-written structured chunkers — no tree-sitter grammar or regex fallback.
+  if (def.config.name === 'sql') return chunkSql(filePath, content)
+  if (def.config.name === 'xml') return chunkXml(filePath, content)
+  if (def.config.name === 'yaml') return chunkYaml(filePath, content)
 
   // Try tree-sitter first
   if (hasTsParser(ext)) {

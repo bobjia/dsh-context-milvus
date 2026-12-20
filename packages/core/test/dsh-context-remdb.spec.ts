@@ -1400,6 +1400,9 @@ interface Shape {
 
     expect(getSupportedExtensions()).toContain('.kt')
     expect(getSupportedExtensions()).toContain('.kts')
+    expect(getSupportedExtensions()).toContain('.sql')
+    expect(getSupportedExtensions()).toContain('.xml')
+    expect(getSupportedExtensions()).toContain('.yml')
     expect(DEFAULT_EXTENSIONS.kotlin).toEqual(['.kt', '.kts'])
   })
 
@@ -1623,6 +1626,18 @@ function createFetchMock(): jest.Mock {
     }
   })
 }
+
+describe('chunkCode (structured text)', () => {
+  it('routes the new extensions to the structured chunkers', async () => {
+    const { chunkCode } = await import('../src/chunker.js')
+    const sql = await chunkCode('/w/a.sql', 'CREATE TABLE t (id INT);', '.sql')
+    expect(sql[0].language).toBe('sql')
+    const xml = await chunkCode('/w/a.xml', '<root><a id="x"/></root>', '.xml')
+    expect(xml[0].language).toBe('xml')
+    const yaml = await chunkCode('/w/a.yml', 'k: v\n', '.yml')
+    expect(yaml[0].language).toBe('yaml')
+  })
+})
 
 describe('runIndex()', () => {
   let originalFetch: typeof globalThis.fetch
