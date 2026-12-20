@@ -7,7 +7,7 @@
 
 import { MilvusClient, DataType, MetricType, FunctionType, ErrorCode, RANKER_TYPE } from '@zilliz/milvus2-sdk-node'
 import type { SearchResultData, SearchSimpleReq } from '@zilliz/milvus2-sdk-node'
-import type { SearchResult, CodeChunk, AdrChunk, AdrSearchResult, ScoreKind } from './types.js'
+import type { SearchResult, CodeChunk, AdrChunk, AdrSearchResult, DocChunk, DocSearchResult, ScoreKind } from './types.js'
 import { EmbeddingClient } from './embedding.js'
 import { expandQuery } from './query-expansion.js'
 import { rerankResults, type RerankConfig } from './reranker.js'
@@ -77,6 +77,11 @@ export class MilvusService {
   private readonly adrCollection: string
   private adrCollectionReady = false
   private adrInitPromise: Promise<void> | null = null
+  private readonly docCollection: string
+  private docCollectionReady = false
+  private docInitPromise: Promise<void> | null = null
+  /** Hybrid flag isolated to the doc collection — never mutates code search. */
+  private docEffectiveHybridMode = false
   private readonly queryExpansion: boolean
   private readonly rerankConfig: RerankConfig
   private readonly logger: Logger
@@ -92,6 +97,7 @@ export class MilvusService {
     hybridMode?: boolean
     bm25RrfK?: number
     adrCollection?: string
+    docCollection?: string
     queryExpansion?: boolean
     rerankConfig?: Partial<RerankConfig>
     logger?: Logger
@@ -105,6 +111,8 @@ export class MilvusService {
     this.bm25RrfK = config.bm25RrfK ?? 60
     this.effectiveHybridMode = this.hybridMode
     this.adrCollection = config.adrCollection ?? 'adr_embeddings'
+    this.docCollection = config.docCollection ?? 'doc_embeddings'
+    this.docEffectiveHybridMode = this.hybridMode
     this.queryExpansion = config.queryExpansion ?? true
     this.rerankConfig = {
       enabled: config.rerankConfig?.enabled ?? true,
@@ -850,5 +858,207 @@ export class MilvusService {
       })
       return Number(response.delete_cnt ?? 0)
     }, false)
+  }
+
+  // ── Document collection ───────────────────────────────────────────────
+
+  async ensureDocCollection(): Promise<void> {
+    if (this.docCollectionReady) return
+    if (this.docInitPromise) return this.docInitPromise
+    const generation = this.clientGeneration
+    const pending = this.initDocCollection()
+    this.docInitPromise = pending
+    try {
+      await pending
+      if (generation === this.clientGeneration) this.docCollectionReady = true
+    } catch (err) {
+      if (generation === this.clientGeneration && isConnectionLoss(err)) {
+        this.discardClient(err)
+      }
+      throw err
+    } finally {
+      if (this.docInitPromise === pending) this.docInitPromise = null
+    }
+  }
+
+  private async initDocCollection(): Promise<void> {
+    const client = await this.connectClient()
+    const docCollection = this.docCollection
+
+    const hasRes = await client.hasCollection({ collection_name: docCollection })
+    if (hasRes.value) {
+      return
+    }
+
+    if (!this.docEffectiveHybridMode) {
+      await this.createDocCollectionWithSchema()
+      return
+    }
+
+    try {
+      await this.createDocCollectionWithSchema()
+    } catch (err) {
+      this.logger.warn(
+        `文档集合不支持 BM25 function 字段，已降级为纯向量检索: ` +
+          `${(err as Error).message}`,
+      )
+      // Only the doc collection degrades; code search keeps its own semantics.
+      this.docEffectiveHybridMode = false
+      await this.createDocCollectionWithSchema()
+    }
+  }
+
+  private async createDocCollectionWithSchema(): Promise<void> {
+    const client = this.getClient()
+    const docCollection = this.docCollection
+    const hybrid = this.docEffectiveHybridMode
+
+    await client.createCollection({
+      collection_name: docCollection,
+      fields: [
+        { name: 'id', data_type: DataType.Int64, is_primary_key: true, autoID: true },
+        { name: 'vector', data_type: DataType.FloatVector, dim: this.dim },
+        { name: 'file_path', data_type: DataType.VarChar, max_length: 1024 },
+        { name: 'title', data_type: DataType.VarChar, max_length: 512 },
+        { name: 'section', data_type: DataType.VarChar, max_length: 256 },
+        {
+          name: 'content', data_type: DataType.VarChar, max_length: 65535,
+          ...(hybrid ? { type_params: { enable_analyzer: 'true' } } : {}),
+        },
+        { name: 'start_line', data_type: DataType.Int32 },
+        { name: 'end_line', data_type: DataType.Int32 },
+        ...(hybrid ? [{ name: 'sparse_vector', data_type: DataType.SparseFloatVector }] : []),
+      ],
+      enable_dynamic_field: true,
+      ...(hybrid ? {
+        functions: [{
+          name: 'bm25_doc_fn', type: FunctionType.BM25,
+          input_field_names: ['content'], output_field_names: ['sparse_vector'], params: {},
+        }],
+      } : {}),
+    } as any)
+
+    await client.createIndex({
+      collection_name: docCollection, field_name: 'vector',
+      metric_type: MetricType.COSINE, index_name: 'idx_vector',
+    } as any)
+    if (hybrid) {
+      await client.createIndex({
+        collection_name: docCollection, field_name: 'sparse_vector',
+        index_type: 'SPARSE_INVERTED_INDEX', metric_type: MetricType.BM25, index_name: 'idx_sparse_bm25',
+      } as any)
+    }
+    await client.loadCollectionSync({ collection_name: docCollection })
+  }
+
+  async insertDocChunks(
+    chunks: Array<DocChunk & { vector: number[] }>,
+  ): Promise<number> {
+    if (chunks.length === 0) return 0
+    return this.withClient(async (client) => {
+      let totalInserted = 0
+      const batchSize = 100
+      for (let i = 0; i < chunks.length; i += batchSize) {
+        const batch = chunks.slice(i, i + batchSize)
+        const response = await client.insert({
+          collection_name: this.docCollection,
+          data: batch.map((chunk) => ({
+            vector: chunk.vector,
+            file_path: chunk.filePath,
+            title: chunk.title,
+            section: chunk.section,
+            content: chunk.content,
+            start_line: chunk.startLine,
+            end_line: chunk.endLine,
+          })),
+        })
+        totalInserted += Number(response.insert_cnt ?? 0)
+      }
+      return totalInserted
+    }, false)
+  }
+
+  async deleteDocByFilePath(filePath: string): Promise<number> {
+    return this.withClient(async (client) => {
+      const response = await client.delete({
+        collection_name: this.docCollection,
+        filter: buildFilePathEq(filePath),
+      })
+      return Number(response.delete_cnt ?? 0)
+    }, false)
+  }
+
+  async searchDocs(
+    query: string,
+    topK: number,
+    pathPrefix?: string,
+  ): Promise<DocSearchResult[]> {
+    const effectiveQuery = this.queryExpansion ? expandQuery(query) : query
+    const vectors = await this.embeddingClient.embed([effectiveQuery])
+    if (vectors.length === 0) return []
+    const vector = vectors[0]
+
+    const outputFields = ['file_path', 'title', 'section', 'content', 'start_line', 'end_line']
+    const fetchLimit = this.rerankConfig.enabled
+      ? Math.min(topK * this.rerankConfig.multiplier, 100)
+      : topK
+
+    const response: any = await this.withClient((client) => {
+      if (this.docEffectiveHybridMode) {
+        return client.hybridSearch({
+          collection_name: this.docCollection,
+          data: [
+            { anns_field: 'vector', data: vector, params: { metric_type: 'COSINE' } },
+            { anns_field: 'sparse_vector', data: effectiveQuery, params: { metric_type: 'BM25' } },
+          ],
+          rerank: { strategy: RANKER_TYPE.RRF, params: { k: this.bm25RrfK } },
+          limit: fetchLimit,
+          output_fields: outputFields,
+          ...(pathPrefix ? { filter: buildFilePathLike(pathPrefix) } : {}),
+        } as any)
+      }
+      const searchParams: SearchSimpleReq = {
+        collection_name: this.docCollection,
+        vector,
+        limit: fetchLimit,
+        output_fields: outputFields,
+      }
+      if (pathPrefix) searchParams.filter = buildFilePathLike(pathPrefix)
+      return client.search(searchParams)
+    })
+
+    const raw = (response.results ?? []) as unknown
+    const items = Array.isArray(raw) && raw.length > 0 && Array.isArray((raw as any[])[0])
+      ? (raw as any[][]).flat()
+      : (raw as any[])
+
+    const results: DocSearchResult[] = items.map((item: any) => ({
+      filePath: item.file_path ?? '',
+      title: item.title ?? '',
+      section: item.section ?? '',
+      content: item.content ?? '',
+      score: item.score ?? 0,
+      scoreKind: (this.docEffectiveHybridMode ? 'rrf' : 'similarity') as ScoreKind,
+      startLine: Number(item.start_line ?? 0),
+      endLine: Number(item.end_line ?? 0),
+    }))
+
+    if (this.rerankConfig.enabled && results.length > 1) {
+      const pool = results.map((r, index) => ({
+        filePath: r.filePath,
+        content: r.content,
+        score: r.score,
+        language: 'markdown',
+        startLine: r.startLine,
+        endLine: r.endLine,
+        name: r.title,
+        chunkType: 'markdown_section',
+        __docIndex: index,
+      } as any))
+      const reranked = rerankResults(query, pool, topK)
+      return reranked.map((r: any) => results[r.__docIndex])
+    }
+
+    return results.slice(0, topK)
   }
 }
