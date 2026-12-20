@@ -14,7 +14,9 @@ import { findCandidateFiles, generateSpecFrontmatter } from './adr-anchor-genera
 import { createAdrBundle } from './adr-bundle.js'
 import { runAdrIndex, PLAN_FILE_RE, SPEC_FILE_RE } from './adr-indexer.js'
 import { chunkCode } from './chunker.js'
-import { deriveImportMapFilePath, deriveMerkleFilePath, deriveRunConfigPath, getConfig, type PluginConfig } from './config.js'
+import { chunkMarkdown } from './text-chunker.js'
+import { runDocIndex, scanDocFiles } from './doc-indexer.js'
+import { deriveImportMapFilePath, deriveMerkleFilePath, deriveRunConfigPath, deriveDocTrackerPath, getConfig, type PluginConfig } from './config.js'
 import { EmbeddingClient } from './embedding.js'
 import { ImportResolver } from './import-resolver.js'
 import { probeWorkspace, runIndex } from './indexer.js'
@@ -34,6 +36,7 @@ interface CliArgs {
   dryRun: boolean
   specsOnly: boolean
   noAdr: boolean
+  noDocs: boolean
   verbose: boolean
   help: boolean
 }
@@ -49,6 +52,7 @@ export const CLI_USAGE = `用法: dsh-context-milvus-index [选项]
   --config <path>  指定 run-config.json（默认按 --root 派生）
   --specs-only     只处理 spec/plan 文档（frontmatter 生成 + 索引）
   --no-adr         跳过 ADR 与规格索引
+  --no-docs        跳过 Markdown 文档索引
   --dry-run        只扫描统计，不连接 Milvus、不写入
   --verbose        打印逐文件进度
   -h, --help       显示本帮助`
@@ -56,7 +60,7 @@ export const CLI_USAGE = `用法: dsh-context-milvus-index [选项]
 export function parseCliArgs(argv: string[]): { args: CliArgs } | { error: string } {
   const args: CliArgs = {
     root: process.cwd(), mode: 'incremental', dryRun: false,
-    specsOnly: false, noAdr: false, verbose: false, help: false,
+    specsOnly: false, noAdr: false, noDocs: false, verbose: false, help: false,
   }
 
   for (let i = 0; i < argv.length; i++) {
@@ -65,6 +69,7 @@ export function parseCliArgs(argv: string[]): { args: CliArgs } | { error: strin
     else if (arg === '--dry-run') args.dryRun = true
     else if (arg === '--specs-only') args.specsOnly = true
     else if (arg === '--no-adr') args.noAdr = true
+    else if (arg === '--no-docs') args.noDocs = true
     else if (arg === '--verbose') args.verbose = true
     else if (arg === '--root') {
       const value = argv[++i]
@@ -124,10 +129,23 @@ async function runDryRun(config: PluginConfig, args: CliArgs, io: CliIo): Promis
     }
   }
 
+  const docs = await scanDocFiles(config)
+  let docChunks = 0
+  for (const filePath of docs.files.keys()) {
+    try {
+      const content = await readFile(filePath, 'utf-8')
+      docChunks += chunkMarkdown(filePath, content).length
+    } catch {
+      // Unreadable document — skipped by a real run too
+    }
+  }
+
   io.out(`[dry-run] 工作区: ${config.indexRoot}`)
   io.out(`[dry-run] 可索引文件: ${probe.fileCount}`)
   io.out(`[dry-run] 源码字节: ${probe.totalBytes}`)
   io.out(`[dry-run] 预估代码块: ${chunks}`)
+  io.out(`[dry-run] 可索引文档: ${docs.fileCount}`)
+  io.out(`[dry-run] 预估文档块: ${docChunks}`)
   io.out(`[dry-run] 工作区规模超过大工作区阈值: ${probe.exceedsLargeWorkspace ? '是' : '否'}（是否降级取决于本次待索引量）`)
   return 0
 }
@@ -199,6 +217,7 @@ export async function runIndexCli(argv: string[], io: CliIo): Promise<number> {
     bm25RrfK: config.bm25RrfK,
     queryExpansion: config.queryExpansion,
     rerankConfig: { enabled: config.rerankEnabled, multiplier: config.rerankMultiplier },
+    docCollection: config.docCollection,
   })
 
   const tracker = new HashTracker(config.merkleFilePath)
@@ -206,9 +225,13 @@ export async function runIndexCli(argv: string[], io: CliIo): Promise<number> {
   const importResolver = new ImportResolver(deriveImportMapFilePath(config.indexRoot))
   await importResolver.load().catch(() => {})
 
+  let docTracker: HashTracker | null = null
+
   // Ctrl-C must not throw away the work already embedded.
   const onSigint = () => {
-    void tracker.save().finally(() => process.exit(130))
+    const saves = [tracker.save().catch(() => {})]
+    if (docTracker) saves.push(docTracker.save().catch(() => {}))
+    void Promise.all(saves).finally(() => process.exit(130))
   }
   process.on('SIGINT', onSigint)
 
@@ -226,6 +249,26 @@ export async function runIndexCli(argv: string[], io: CliIo): Promise<number> {
       )
       if (result.filesRemoved || result.chunksRemoved) {
         io.out(`[index] 清理: ${result.filesRemoved} 个文件 / ${result.chunksRemoved} 个代码块`)
+      }
+
+      if (args.noDocs) {
+        io.out('[docs] 已按 --no-docs 跳过文档索引')
+      } else if (config.docEnabled !== false) {
+        docTracker = new HashTracker(deriveDocTrackerPath(config.indexRoot))
+        await docTracker.load().catch(() => {})
+        const docResult = await runDocIndex(config, milvus, docTracker, {
+          mode: args.mode,
+          progress: (msg) => io.out(`[docs] ${msg}`),
+        })
+        io.out(`[docs] 完成: ${docResult.filesIndexed} 个文件 / ${docResult.chunksIndexed} 个代码块`)
+        if (docResult.filesRemoved || docResult.chunksRemoved) {
+          io.out(`[docs] 清理: ${docResult.filesRemoved} 个文件 / ${docResult.chunksRemoved} 个代码块`)
+        }
+        if (docResult.deferred) {
+          io.out('[docs] 本次文档索引量较大已跳过；请在终端重跑本命令完成文档索引。')
+        }
+      } else {
+        io.out('[docs] docEnabled=false，跳过文档索引')
       }
     }
 
@@ -251,5 +294,6 @@ export async function runIndexCli(argv: string[], io: CliIo): Promise<number> {
   } finally {
     process.off('SIGINT', onSigint)
     await tracker.save().catch(() => {})
+    if (docTracker) await docTracker.save().catch(() => {})
   }
 }

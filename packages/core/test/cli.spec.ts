@@ -1,5 +1,5 @@
 import { jest } from '@jest/globals'
-import { mkdtemp, mkdir, rm } from 'node:fs/promises'
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import * as path from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -29,9 +29,10 @@ const mockRunIndex = jest.fn()
 jest.unstable_mockModule('../src/indexer.js', () => ({
   probeWorkspace: mockProbeWorkspace,
   runIndex: mockRunIndex,
+  DEFAULT_CHECKPOINT_EVERY: 50,
 }))
 
-const { runIndexCli, CLI_USAGE } = await import('../src/cli.js')
+const { runIndexCli, parseCliArgs, CLI_USAGE } = await import('../src/cli.js')
 
 let tmp: string
 let savedHome: string | undefined
@@ -137,5 +138,29 @@ describe('runIndexCli full run', () => {
     expect(code).toBe(0)
     expect(c.out.join('\n')).toContain('3 个文件')
     expect(c.out.join('\n')).toContain('7 个代码块')
+  })
+})
+
+
+describe('CLI document indexing', () => {
+  it('rejects the unknown --no-docs typo and accepts --no-docs', () => {
+    expect(parseCliArgs(['--no-doc']).error).toBeTruthy()
+    expect(parseCliArgs(['--no-docs'])).toEqual({ args: expect.objectContaining({ noDocs: true }) })
+  })
+
+  it('reports document counts and chunk estimates in --dry-run', async () => {
+    mockProbeWorkspace.mockResolvedValue({
+      files: new Map(), sizes: new Map(), fileCount: 0, totalBytes: 0, exceedsLargeWorkspace: false,
+    })
+    const root = path.join(tmp, 'proj-doc-dry')
+    await mkdir(path.join(root, 'docs'), { recursive: true })
+    await writeFile(path.join(root, 'docs', 'a.md'), '# A\n\ntext\n', 'utf-8')
+    const c = capture()
+
+    const code = await runIndexCli(['--root', root, '--dry-run'], c.io)
+
+    expect(code).toBe(0)
+    expect(c.out.join('\n')).toContain('[dry-run] 可索引文档: 1')
+    expect(c.out.join('\n')).toContain('[dry-run] 预估文档块: 1')
   })
 })
