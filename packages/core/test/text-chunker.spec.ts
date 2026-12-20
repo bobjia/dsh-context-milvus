@@ -1,4 +1,4 @@
-import { chunkSql, chunkXml, MAX_CHUNK_BYTES } from '../src/text-chunker.js'
+import { chunkSql, chunkXml, chunkYaml, chunkMarkdown, MAX_CHUNK_BYTES } from '../src/text-chunker.js'
 
 const SQL = `-- 库存表
 CREATE TABLE bwi_stock (
@@ -98,5 +98,57 @@ describe('chunkXml', () => {
   it('emits a single chunk for a root without element children', () => {
     const chunks = chunkXml('/w/one.xml', '<root><value>1</value></root>')
     expect(chunks).toHaveLength(1)
+  })
+})
+
+
+describe('chunkYaml', () => {
+  it('emits one chunk per top-level key', () => {
+    const chunks = chunkYaml('/w/app.yml', 'server:\n  port: 8080\nspring:\n  profiles:\n    active: dev\n')
+    expect(chunks.map(c => c.name)).toEqual(['server', 'spring'])
+    expect(chunks[0].language).toBe('yaml')
+    expect(chunks[0].chunkType).toBe('yaml_section')
+    expect(chunks[1].content).toContain('active: dev')
+  })
+
+  it('subdivides a long top-level block at second-level keys', () => {
+    const long = 'spring:\n' + Array.from({ length: 100 }, (_, i) => `  k${i}: v${i}`).join('\n') + '\n'
+    const chunks = chunkYaml('/w/app.yml', long)
+    expect(chunks.length).toBeGreaterThan(1)
+    expect(chunks[0].name).toBe('spring.k0')
+  })
+
+  it('emits one chunk for a list-only YAML document', () => {
+    const chunks = chunkYaml('/w/list.yml', '- one\n- two\n')
+    expect(chunks).toHaveLength(1)
+  })
+})
+
+describe('chunkMarkdown', () => {
+  it('builds the heading path from level-2 ancestors', () => {
+    const md = '# Title\n\nintro\n\n## Stock\n\ntext\n\n### Columns\n\n| a | b |\n'
+    const chunks = chunkMarkdown('/w/doc.md', md)
+    expect(chunks.map(c => c.name)).toEqual(['Title', 'Stock', 'Stock > Columns'])
+    expect(chunks[0].language).toBe('markdown')
+    expect(chunks[0].chunkType).toBe('markdown_section')
+  })
+
+  it('emits one chunk for a document without headings', () => {
+    const chunks = chunkMarkdown('/w/plain.md', 'just text\n')
+    expect(chunks).toHaveLength(1)
+    expect(chunks[0].name).toBe('plain')
+  })
+
+  it('splits an oversized markdown section instead of truncating', () => {
+    const body = Array.from({ length: 700 }, (_, i) => `line ${i} ${'x'.repeat(100)}`).join('\n')
+    const chunks = chunkMarkdown('/w/big.md', `# T\n\n${body}\n`)
+    expect(chunks.length).toBeGreaterThan(1)
+    for (const c of chunks) expect(Buffer.byteLength(c.content, 'utf-8')).toBeLessThanOrEqual(60000)
+  })
+
+  it('hard-splits a single line longer than the cap instead of truncating it', () => {
+    const chunks = chunkMarkdown('/w/line.md', `# T\n\n${'y'.repeat(70000)}\n`)
+    expect(chunks.length).toBeGreaterThan(1)
+    for (const c of chunks) expect(Buffer.byteLength(c.content, 'utf-8')).toBeLessThanOrEqual(60000)
   })
 })

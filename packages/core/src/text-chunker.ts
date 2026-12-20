@@ -616,3 +616,212 @@ export function chunkXml(filePath: string, content: string): CodeChunk[] {
 
   return splitOversizedChunks(rawChunks)
 }
+
+
+// ── YAML ───────────────────────────────────────────────────────────────
+
+const YAML_TOP_KEY_RE = /^([A-Za-z_][\w.-]*):/
+const YAML_SECOND_KEY_RE = /^ {2}([A-Za-z_][\w.-]*):/
+
+function trimBlankRange(lines: string[], start: number, end: number): { first: number; last: number } | null {
+  let first = start
+  let last = end - 1
+  while (first < end && lines[first].trim() === '') first++
+  while (last >= first && lines[last].trim() === '') last--
+  if (first > last) return null
+  return { first, last }
+}
+
+/** Split a YAML file into chunks per top-level key (long blocks subdivide at indent-2 keys). */
+export function chunkYaml(filePath: string, content: string): CodeChunk[] {
+  const lines = content.split('\n')
+  const stem = path.basename(filePath, path.extname(filePath))
+  const chunks: CodeChunk[] = []
+
+  const docs: Array<{ start: number; end: number }> = []
+  let docStart = 0
+  for (let i = 0; i < lines.length; i++) {
+    if (/^---\s*$/.test(lines[i])) {
+      if (i > docStart) docs.push({ start: docStart, end: i })
+      docStart = i + 1
+    }
+  }
+  if (docStart < lines.length) docs.push({ start: docStart, end: lines.length })
+
+  for (const doc of docs) {
+    const range = trimBlankRange(lines, doc.start, doc.end)
+    if (!range) continue
+
+    const topKeys: Array<{ idx: number; key: string }> = []
+    for (let i = range.first; i <= range.last; i++) {
+      const match = lines[i].match(YAML_TOP_KEY_RE)
+      if (match) topKeys.push({ idx: i, key: match[1] })
+    }
+
+    if (topKeys.length === 0) {
+      chunks.push({
+        filePath,
+        content: lines.slice(range.first, range.last + 1).join('\n'),
+        startLine: range.first + 1,
+        endLine: range.last + 1,
+        language: 'yaml',
+        chunkType: 'yaml_section',
+        name: stem,
+      })
+      continue
+    }
+
+    for (let k = 0; k < topKeys.length; k++) {
+      const { idx: blockStart, key } = topKeys[k]
+      const rawEnd = k + 1 < topKeys.length ? topKeys[k + 1].idx : range.last + 1
+      let blockLast = rawEnd - 1
+      while (blockLast > blockStart && lines[blockLast].trim() === '') blockLast--
+
+      const bodyLines = blockLast - blockStart
+      if (bodyLines <= 80) {
+        chunks.push({
+          filePath,
+          content: lines.slice(blockStart, blockLast + 1).join('\n'),
+          startLine: blockStart + 1,
+          endLine: blockLast + 1,
+          language: 'yaml',
+          chunkType: 'yaml_section',
+          name: key,
+        })
+        continue
+      }
+
+      const secondKeys: Array<{ idx: number; key: string }> = []
+      for (let i = blockStart + 1; i <= blockLast; i++) {
+        const match = lines[i].match(YAML_SECOND_KEY_RE)
+        if (match) secondKeys.push({ idx: i, key: match[1] })
+      }
+
+      if (secondKeys.length === 0) {
+        chunks.push({
+          filePath,
+          content: lines.slice(blockStart, blockLast + 1).join('\n'),
+          startLine: blockStart + 1,
+          endLine: blockLast + 1,
+          language: 'yaml',
+          chunkType: 'yaml_section',
+          name: key,
+        })
+        continue
+      }
+
+      // Direct scalar lines before the first second-level key belong to the parent chunk.
+      const preStart = blockStart + 1
+      const preEnd = secondKeys[0].idx
+      let preLast = preEnd - 1
+      while (preLast >= preStart && lines[preLast].trim() === '') preLast--
+      if (preLast >= preStart) {
+        chunks.push({
+          filePath,
+          content: lines.slice(blockStart, preLast + 1).join('\n'),
+          startLine: blockStart + 1,
+          endLine: preLast + 1,
+          language: 'yaml',
+          chunkType: 'yaml_section',
+          name: key,
+        })
+      }
+
+      for (let s = 0; s < secondKeys.length; s++) {
+        const { idx: childStart, key: childKey } = secondKeys[s]
+        const childEnd = s + 1 < secondKeys.length ? secondKeys[s + 1].idx : blockLast + 1
+        let childLast = childEnd - 1
+        while (childLast > childStart && lines[childLast].trim() === '') childLast--
+        chunks.push({
+          filePath,
+          content: lines.slice(childStart, childLast + 1).join('\n'),
+          startLine: childStart + 1,
+          endLine: childLast + 1,
+          language: 'yaml',
+          chunkType: 'yaml_section',
+          name: `${key}.${childKey}`,
+        })
+      }
+    }
+  }
+
+  return splitOversizedChunks(chunks)
+}
+
+// ── Markdown ───────────────────────────────────────────────────────────
+
+const MD_HEADING_RE = /^(#{1,6})\s+(.*)$/
+
+/** Split a Markdown file into one chunk per ATX heading section. */
+export function chunkMarkdown(filePath: string, content: string): CodeChunk[] {
+  const lines = content.split('\n')
+  const stem = path.basename(filePath, path.extname(filePath))
+  const chunks: CodeChunk[] = []
+
+  const headings: Array<{ idx: number; level: number; title: string }> = []
+  for (let i = 0; i < lines.length; i++) {
+    const match = lines[i].match(MD_HEADING_RE)
+    if (match) {
+      headings.push({ idx: i, level: match[1].length, title: match[2].trim() })
+    }
+  }
+
+  if (headings.length === 0) {
+    const range = trimBlankRange(lines, 0, lines.length)
+    if (!range) return []
+    chunks.push({
+      filePath,
+      content: lines.slice(range.first, range.last + 1).join('\n'),
+      startLine: range.first + 1,
+      endLine: range.last + 1,
+      language: 'markdown',
+      chunkType: 'markdown_section',
+      name: stem,
+    })
+    return splitOversizedChunks(chunks)
+  }
+
+  // Preamble before the first heading.
+  const preambleRange = trimBlankRange(lines, 0, headings[0].idx)
+  if (preambleRange) {
+    chunks.push({
+      filePath,
+      content: lines.slice(preambleRange.first, preambleRange.last + 1).join('\n'),
+      startLine: preambleRange.first + 1,
+      endLine: preambleRange.last + 1,
+      language: 'markdown',
+      chunkType: 'markdown_section',
+      name: stem,
+    })
+  }
+
+  const stack: Array<{ level: number; title: string }> = []
+  for (let h = 0; h < headings.length; h++) {
+    const heading = headings[h]
+    const rawEnd = h + 1 < headings.length ? headings[h + 1].idx : lines.length
+    let last = rawEnd - 1
+    while (last > heading.idx && lines[last].trim() === '') last--
+
+    let name: string
+    if (heading.level === 1) {
+      stack.length = 0
+      name = heading.title
+    } else {
+      while (stack.length > 0 && stack[stack.length - 1].level >= heading.level) stack.pop()
+      stack.push({ level: heading.level, title: heading.title })
+      name = stack.map((s) => s.title).join(' > ')
+    }
+
+    chunks.push({
+      filePath,
+      content: lines.slice(heading.idx, last + 1).join('\n'),
+      startLine: heading.idx + 1,
+      endLine: last + 1,
+      language: 'markdown',
+      chunkType: 'markdown_section',
+      name,
+    })
+  }
+
+  return splitOversizedChunks(chunks)
+}
