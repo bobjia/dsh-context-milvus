@@ -1,6 +1,6 @@
 {
   "name": "context-milvus",
-  "version": "0.7.1",
+  "version": "0.9.1",
   "description": "Semantic code search for Codex backed by a Milvus vector database",
   "author": { "name": "bobjia" },
   "license": "MIT",
@@ -10,7 +10,7 @@
   "interface": {
     "displayName": "Context Milvus",
     "shortDescription": "Semantic code search over your repository",
-    "longDescription": "Indexes the repository into Milvus with AST-aware chunking, then answers natural-language code queries over MCP: semantic search, incremental indexing, call-graph analysis, and — when ADR_ENABLED is set — the ADR decision-memory tools that explain why the code is the way it is.",
+    "longDescription": "Indexes the repository into Milvus with AST-aware chunking, then answers natural-language code queries over MCP: semantic code search, semantic document search over Markdown, incremental indexing, call-graph analysis, and — when ADR_ENABLED is set — the ADR decision-memory tools that explain why the code is the way it is.",
     "developerName": "bobjia",
     "category": "Developer Tools",
     "capabilities": ["Read", "Write"]
