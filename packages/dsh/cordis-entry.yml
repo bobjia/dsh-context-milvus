@@ -1,7 +1,7 @@
 # dsh-context-milvus — DSH 配置示例
 
-# 前置要求：DSH ≥ 0.2.0-rc.1。
-# 0.2.0 沿用了 0.1.7 的 settings 契约：宿主端无 installSection()、客户端无 settingsScope
+# 前置要求：DSH ≥ 0.3.0-rc.4。
+# 0.3.0 沿用了 0.1.7 的 settings 契约：宿主端无 installSection()、客户端无 settingsScope
 # 服务，配置 schema 使用 schemastery 的 .volatile()（旧版 harness 不提供）。
 # 本插件不再兼容更早的 harness。
 
