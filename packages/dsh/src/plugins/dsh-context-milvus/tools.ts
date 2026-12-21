@@ -24,6 +24,7 @@ import { runDocIndex, getDocIndexStatus as getDocIndexStatusFn } from 'dsh-conte
 import { findCallers, traceChain } from 'dsh-context-milvus-core'
 import type { FindBySymbol } from 'dsh-context-milvus-core'
 import { createTelemetry, sanitizeQuery } from 'dsh-context-milvus-core'
+import { shapeSearchResults, shapeDocResults } from 'dsh-context-milvus-core'
 import type { AdrRuntimeResolver } from './adr-runtime.js'
 import { buildIndexCommand } from './index-command.js'
 import { resolveWorkspaceRoot } from './workspace-root.js'
@@ -235,7 +236,20 @@ export function registerTools(
         },
         topK: {
           type: 'number',
-          description: '返回最相关的结果数量，默认为 5。',
+          description: '返回最相关的结果数量，默认为 3。',
+        },
+        contentMode: {
+          type: 'string',
+          description:
+            '结果形态：outline=只回提纲（省 token，代码检索默认）；snippet=截断正文（文档检索默认）；full=完整 chunk。',
+        },
+        maxContentChars: {
+          type: 'number',
+          description: '单个命中正文字符上限，0 表示不截断。',
+        },
+        dedupe: {
+          type: 'boolean',
+          description: '同文件区间重叠的命中只保留一条，默认 true。',
         },
         path: {
           type: 'string',
@@ -273,14 +287,14 @@ export function registerTools(
       async execute(params: any, exec?: any) {
         const started = Date.now()
         const query = params.query
-        const topK = params.topK ?? 5
+        const topK = params.topK ?? 3
         // 5 级 fallback：params.path > session.header.cwd > config.indexRoot >
         // startupCwd > process.cwd()
         const path = resolvePath(params, exec)
 
         const milvus = resolveMilvus()
         await milvus.ensureCollection()
-        const results = await milvus.search(query, topK, path)
+        const results = shapeSearchResults(await milvus.search(query, topK, path), params)
         const meta = milvus.lastSearchMeta
         telemetry.log({
           ts: new Date().toISOString(),
@@ -325,7 +339,20 @@ export function registerTools(
         },
         topK: {
           type: 'number',
-          description: '返回最相关的结果数量，默认为 5。',
+          description: '返回最相关的结果数量，默认为 3。',
+        },
+        contentMode: {
+          type: 'string',
+          description:
+            '结果形态：outline=只回提纲（省 token，代码检索默认）；snippet=截断正文（文档检索默认）；full=完整 chunk。',
+        },
+        maxContentChars: {
+          type: 'number',
+          description: '单个命中正文字符上限，0 表示不截断。',
+        },
+        dedupe: {
+          type: 'boolean',
+          description: '同文件区间重叠的命中只保留一条，默认 true。',
         },
         path: {
           type: 'string',
@@ -368,7 +395,7 @@ export function registerTools(
         const started = Date.now()
         const config = resolveConfig()
         const query = params.query
-        const topK = params.topK ?? 5
+        const topK = params.topK ?? 3
         const scope = resolvePath(params, exec)
 
         if (config.docEnabled === false) {
@@ -401,7 +428,7 @@ export function registerTools(
         let results: any[]
         try {
           await milvus.ensureDocCollection()
-          results = await milvus.searchDocs(query, topK, scope)
+          results = shapeDocResults(await milvus.searchDocs(query, topK, scope), params)
         } catch (err) {
           if (isMissingCollectionError(err)) {
             return { results: [], message: '尚未索引文档，请先运行 index_code' }

@@ -162,7 +162,7 @@ tar czf ctxmilvus-tree.tgz node_modules                                  # 方�
 
 | 工具名 | 功能 | 关键参数 |
 |--------|------|----------|
-| `search_code` | 语义搜索代码 | `query`（自然语言查询）、`topK`（结果数）、`path`（搜索范围限定） |
+| `search_code` | 语义搜索代码 | `query`（自然语言查询）、`topK`（结果数，默认 3）、`path`（搜索范围限定）、`contentMode`/`maxContentChars`/`dedupe`（单条命中回多少内容） |
 | `index_code` | 索引代码仓库 | `mode`（full 全量 / incremental 增量）、`path`（指定路径） |
 | `index_status` | 查看索引状态 | `path`（指定路径查看独立状态） |
 | `search_adr` | 语义搜索 ADR 决策记录 | `query`（自然语言查询）、`status`、`topK` |
@@ -449,8 +449,12 @@ dsh plugin --profile web add file:/mnt/home/bobjia/workspace/dsh-context-milvus
 | 参数 | 类型 | 必填 | 默认值 | 说明 |
 |------|------|------|--------|------|
 | `query` | string | 是 | — | 用户的自然语言查询 |
-| `topK` | number | 否 | 5 | 返回最相关的结果数量 |
+| `topK` | number | 否 | 3 | 返回最相关的结果数量 |
 | `path` | string | 否 | (配置的根路径) | 搜索范围限定路径 |
+| `pathPrefix` | string | 否 | (工作区根) | 只搜索指定子目录 |
+| `contentMode` | `outline` \| `snippet` \| `full` | 否 | 代码 `outline` / 文档 `snippet` | 单条命中回多少内容。`outline` 为省 token 的默认形态（类/方法签名 + 起始 javadoc），`full` 回完整 chunk |
+| `maxContentChars` | number | 否 | 代码 1600 / 文档 1500 | 单条命中正文字符上限，0 表示不截断 |
+| `dedupe` | boolean | 否 | `true` | 丢弃与同文件前一条命中行区间重叠的结果 |
 
 **返回格式：**
 

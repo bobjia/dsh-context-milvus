@@ -110,7 +110,7 @@ describe('DSH doc_search and document indexing', () => {
     }])
     register()
     const out = await toolDef('doc_search').execute({ query: '库存表结构' })
-    expect(milvus.searchDocs).toHaveBeenCalledWith('库存表结构', 5, expect.any(String))
+    expect(milvus.searchDocs).toHaveBeenCalledWith('库存表结构', 3, expect.any(String))  // 默认 topK 由 5 收紧为 3（省 token）
     expect(out.results).toHaveLength(1)
   })
 
@@ -126,7 +126,7 @@ describe('DSH doc_search and document indexing', () => {
     const out = await toolDef('doc_search').execute({ query: 'q', path: '/tmp/ws/docs' })
     expect(out.message).toBe('')
     expect(out.results).toHaveLength(1)
-    expect(milvus.searchDocs).toHaveBeenCalledWith('q', 5, '/tmp/ws/docs')
+    expect(milvus.searchDocs).toHaveBeenCalledWith('q', 3, '/tmp/ws/docs')  // 默认 topK 由 5 收紧为 3（省 token）
   })
 
   it('says why it is disabled when docEnabled is false', async () => {

@@ -59,7 +59,7 @@ export function createServer(provider?: ServiceProvider): McpServer {
     run().then(r => okResult(r.payload, r.text)).catch(classify)
 
   server.registerTool('search_code', {
-    description: '在代码库中执行语义搜索。定位功能实现、理解代码逻辑时优先使用。',
+    description: '在代码库中执行语义搜索。默认只返回提纲（省 token），需要完整类体时传 contentMode="full"。',
     inputSchema: searchCodeSchema,
   }, async (args: any) => wrap(async () => {
     const out = await handleSearchCode(resolveServices, logger, args)
@@ -109,7 +109,7 @@ export function createServer(provider?: ServiceProvider): McpServer {
   // doc_search is unconditional: MCP's tool list is fixed at boot and a docs
   // tool that only appears under a second env var would be a trap.
   server.registerTool('doc_search', {
-    description: '在 Markdown 文档中做语义搜索（README、设计文档、数据库表结构说明等）。',
+    description: '在 Markdown 文档中做语义搜索（README、设计文档、数据库表结构说明等）。默认截断正文，需要完整小节时传 contentMode="full"。',
     inputSchema: docSearchSchema,
   }, async (args: any) => wrap(async () => {
     const out = await handleDocSearch(resolveServices, logger, args)

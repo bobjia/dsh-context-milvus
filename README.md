@@ -156,8 +156,8 @@ It is not a standalone MCP service, but a **DSH plugin** (Cordis Plugin) embedde
 
 | Tool | Function | Key Parameters |
 |------|----------|----------------|
-| `search_code` | Semantic code search (code + SQL/XML/YAML) | `query` (natural language), `topK` (result count), `path` (search scope) |
-| `doc_search` | Semantic Markdown document search | `query` (natural language), `topK` (result count), `path` (search scope) |
+| `search_code` | Semantic code search (code + SQL/XML/YAML) | `query` (natural language), `topK` (result count, default 3), `path` (search scope), `contentMode`/`maxContentChars`/`dedupe` (how much of each hit to return) |
+| `doc_search` | Semantic Markdown document search | `query` (natural language), `topK` (result count, default 3), `path` (search scope), `contentMode`/`maxContentChars`/`dedupe` |
 | `index_code` | Index codebase (and Markdown docs) | `mode` (full/incremental), `path` (target path) |
 | `index_status` | View index status | `path` (view per-workspace status) |
 | `search_adr` | Semantic ADR search | `query` (natural language), `status`, `topK` |
@@ -446,8 +446,12 @@ Semantic code search. Automatically invoked when the user asks about code functi
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
 | `query` | string | yes | — | Natural language query |
-| `topK` | number | no | 5 | Maximum results to return |
+| `topK` | number | no | 3 | Maximum results to return |
 | `path` | string | no | (configured root) | Path scope for search |
+| `pathPrefix` | string | no | (workspace root) | Limit the search to a subdirectory |
+| `contentMode` | `outline` \| `snippet` \| `full` | no | `outline` (code) / `snippet` (docs) | How much of each hit to return. `outline` is the token-cheap default (class/method signatures + leading javadoc); `full` returns the raw chunk |
+| `maxContentChars` | number | no | 1600 (code) / 1500 (docs) | Character cap per hit; `0` disables truncation |
+| `dedupe` | boolean | no | `true` | Drop hits whose line range overlaps an earlier hit from the same file |
 
 **Return format:**
 
@@ -478,8 +482,12 @@ Semantic search over Markdown documents indexed into the separate `doc_embedding
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
 | `query` | string | yes | — | Natural language query |
-| `topK` | number | no | 5 | Maximum results to return |
+| `topK` | number | no | 3 | Maximum results to return |
 | `path` | string | no | (configured root) | Workspace root / search scope (Codex also accepts `pathPrefix`) |
+| `pathPrefix` | string | no | (workspace root) | Limit the search to a subdirectory |
+| `contentMode` | `outline` \| `snippet` \| `full` | no | `snippet` | How much of each hit to return; `full` returns the raw section |
+| `maxContentChars` | number | no | 1500 | Character cap per hit; `0` disables truncation |
+| `dedupe` | boolean | no | `true` | Drop hits whose line range overlaps an earlier hit from the same file |
 
 **Return format:**
 

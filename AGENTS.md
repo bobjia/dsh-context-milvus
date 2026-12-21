@@ -6,7 +6,7 @@
 
 | 工具 | 作用 | 关键参数 |
 |------|------|----------|
-| `search_code` | 自然语言语义搜索代码，返回相关代码片段 | `query`(必填)、`topK`(默认5)、`path` |
+| `search_code` | 自然语言语义搜索代码，返回相关代码片段 | `query`(必填)、`topK`(默认3)、`path`、`pathPrefix`、`contentMode`(默认 `outline`)、`maxContentChars`、`dedupe` |
 | `index_code` | 索引/更新代码库 | `mode`(`full`/`incremental`)、`path` |
 | `index_status` | 查看索引状态（文件数/代码块/最后索引时间） | `path` |
 | `index_specs` | 扫描规格文档目录，为无 frontmatter 的文档生成锚点并索引 | `path`、`dry_run` |
@@ -22,9 +22,17 @@
 
 ## 使用规则
 
-1. **找代码优先用 `search_code`，不要 grep 或瞎读文件**
+1. **按“已知多少”选工具：语义检索只当定位器，不当读取器**
 
-   当需要定位功能实现、回答“某功能在哪 / 怎么实现”这类问题时，先调用 `search_code` 做语义检索，拿到精准片段后再按需读取完整文件。不要为找代码反复 grep + 大批读文件，那会污染上下文、浪费 token。
+   语义检索命中整类时会返回整个类体（约 10KB/类），而 grep 命中同一目标约 1KB——所以：
+
+   | 已知信息 | 做法 |
+   |----------|------|
+   | 已知类名 / 表名 / 错误码 / 接口路径 | 直接 `rg -n` + 按需 Read，**不要**先语义检索 |
+   | 已知业务口径、但不知落在哪 | `doc_search`（Markdown 小节，正文远小于整类） |
+   | 完全不知道在哪 | `search_code`（中文业务描述 + 领域术语，一次一个概念，`topK` 3 + `pathPrefix` 收窄）定位到文件后转 Read |
+
+   拿到 `filePath` + `startLine`/`endLine` 后按行区间 Read 精读，**不要对同一文件反复 `search_code`**；默认返回的是提纲（类/方法签名 + 起始 javadoc），业务口径若写在方法体中段仍需 Read 原文。
 
 2. **首次使用前先索引**
 
@@ -40,7 +48,7 @@
 
 5. **`topK` 不要贪多**
 
-   默认 5 个结果足够定位，仅当语义覆盖不足时才增大，避免把太多无关片段灌进上下文。
+   默认 3 个结果足够定位，仅当语义覆盖不足时才增大，避免把太多无关片段灌进上下文。
 
 6. **Brainstorming 产出后调用 index_specs**
 
@@ -62,6 +70,10 @@
 10. **import 解析默认启用，可关闭**
 
     `resolve: false` 可回退到 V1 名称匹配模式。当 import map 未构建时，系统自动降级。
+
+## 需要完整正文时
+
+`search_code` 默认返回提纲（`contentMode="outline"`：类/方法/字段签名 + 起始 javadoc + 文件与行区间），`doc_search` 默认返回截断后的小节（`contentMode="snippet"`）。要通读整个类或整个文档小节时显式传 `contentMode="full"`；也可用 `maxContentChars` 调单条上限、`dedupe=false` 关闭同文件重叠命中的去重。
 
 ## 何时用 `full` vs `incremental`
 

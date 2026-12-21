@@ -69,10 +69,29 @@ describe('handleSearchCode', () => {
     process.chdir(root)
     const services = makeServices()
     const out = await handleSearchCode(async () => services, silentLogger, { query: 'auth' })
-    expect(services.milvus.search).toHaveBeenCalledWith('auth', 5, root)
+    expect(services.milvus.search).toHaveBeenCalledWith('auth', 3, root)  // 默认 topK 由 5 收紧为 3（省 token）
     expect(out.root).toBe(root)
     expect(out.source).toBe('cwd')
     expect(out.results).toHaveLength(1)
+  })
+
+  it('默认按提纲返回（省 token），contentMode=full 时回原文', async () => {
+    const services = makeServices()
+    services.milvus.search = jest.fn(async () => ([{
+      filePath: path.join(root, 'a.ts'),
+      content: 'export function parseConfig() {\n  return 1\n}',
+      score: 0.5, language: 'typescript', startLine: 1, endLine: 3,
+      name: 'parseConfig', chunkType: 'function_declaration',
+    }])) as any
+    process.chdir(root)
+
+    const outlined = await handleSearchCode(async () => services, silentLogger, { query: 'auth' })
+    expect(outlined.results[0].content).toContain('[提纲]')
+    expect(outlined.results[0].content).toContain('parseConfig')
+
+    const full = await handleSearchCode(async () => services, silentLogger,
+      { query: 'auth', contentMode: 'full' })
+    expect(full.results[0].content).toContain('export function parseConfig()')
   })
 
   it('joins pathPrefix onto the workspace root', async () => {
@@ -149,7 +168,7 @@ describe('handleDocSearch', () => {
       content: 'c', score: 0.5, startLine: 1, endLine: 2,
     }]))
     const out = await handleDocSearch(async () => services, silentLogger, { query: 'q' })
-    expect(services.milvus.searchDocs).toHaveBeenCalledWith('q', 5, root)
+    expect(services.milvus.searchDocs).toHaveBeenCalledWith('q', 3, root)  // 默认 topK 由 5 收紧为 3（省 token）
     expect(out.results).toHaveLength(1)
   })
 

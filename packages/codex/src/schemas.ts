@@ -4,16 +4,22 @@ const direction = z.enum(['backward', 'forward']).optional()
 
 export const searchCodeSchema = {
   query: z.string().describe('自然语言查询'),
-  topK: z.number().int().positive().optional().describe('返回结果数，默认 5'),
+  topK: z.number().int().positive().optional().describe('返回结果数，默认 3'),
   path: z.string().optional().describe('工作区根目录，省略则自动发现'),
   pathPrefix: z.string().optional().describe('限定子目录（相对工作区根）'),
+  contentMode: z.enum(['outline', 'snippet', 'full']).optional().describe('outline=只回提纲（省 token，默认）；snippet=截断正文；full=完整 chunk'),
+  maxContentChars: z.number().int().positive().optional().describe('单个命中正文字符上限，默认 1600（代码）；0 表示不截断'),
+  dedupe: z.boolean().optional().describe('同文件区间重叠的命中只保留一条，默认 true'),
 }
 
 export const docSearchSchema = {
   query: z.string().describe('自然语言查询，如"库存表结构说明"'),
-  topK: z.number().int().positive().optional().describe('返回结果数，默认 5'),
+  topK: z.number().int().positive().optional().describe('返回结果数，默认 3'),
   path: z.string().optional().describe('工作区根目录，省略则自动发现'),
   pathPrefix: z.string().optional().describe('限定子目录（相对工作区根）'),
+  contentMode: z.enum(['outline', 'snippet', 'full']).optional().describe('snippet=截断正文（默认）；outline=只回标题层级；full=完整小节'),
+  maxContentChars: z.number().int().positive().optional().describe('单个命中正文字符上限，默认 1500；0 表示不截断'),
+  dedupe: z.boolean().optional().describe('同文件区间重叠的命中只保留一条，默认 true'),
 }
 
 export const indexCodeSchema = {

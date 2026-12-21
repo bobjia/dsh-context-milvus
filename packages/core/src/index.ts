@@ -21,6 +21,8 @@ export { findCallers, traceChain, isNoiseSymbol, DEFAULT_STOP_WORDS } from './co
 export type { RelationChunk, CallersResult, ChainNode, TraceResult,
               FindCallersOptions, TraceOptions, FindBySymbol } from './code-relations.js'
 export { chunkCode } from './chunker.js'
+export { shapeSearchResults, shapeDocResults, dedupeOverlapping, truncateLines } from './result-shape.js'
+export type { ContentMode, ShapeArgs } from './result-shape.js'
 export { expandQuery } from './query-expansion.js'
 export { rerankResults } from './reranker.js'
 export type { RerankConfig } from './reranker.js'

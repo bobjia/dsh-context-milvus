@@ -59,6 +59,7 @@ packages/core/src/
   query-expansion.ts   — synonym expansion before embedding
   reranker.ts          — two-stage proportional rerank over a topK × multiplier pool
   indexer.ts           — runIndex(): walk → hash delta → chunk → embed → insert; getIndexStatus()
+  result-shape.ts      — 检索结果塑形：提纲/截断/去重（search_code 默认 outline，doc_search 默认 snippet）
   chunker.ts           — tree-sitter AST chunking + regex fallback; dispatches SQL/XML/YAML
   text-chunker.ts      — structure-aware SQL/XML/YAML/Markdown chunkers (60,000-byte cap)
   doc-indexer.ts       — runDocIndex()/getDocIndexStatus(): Markdown pipeline with its own tracker/limits

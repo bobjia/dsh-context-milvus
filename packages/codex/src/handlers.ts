@@ -8,6 +8,7 @@ import {
   type AdrBundle, type AdrSearchResult, type DocSearchResult,
 } from 'dsh-context-milvus-core'
 import { resolveWorkspaceRoot, type WorkspaceSource } from './workspace-resolver.js'
+import { shapeSearchResults, shapeDocResults, type ShapeArgs } from 'dsh-context-milvus-core'
 
 export interface MilvusPort {
   ensureCollection(): Promise<void>
@@ -34,7 +35,7 @@ export type AdrPort = AdrBundle
 
 export type ServiceProvider = (root: string) => Promise<HandlerServices>
 
-export interface SearchCodeArgs {
+export interface SearchCodeArgs extends ShapeArgs {
   query: string
   topK?: number
   path?: string
@@ -66,8 +67,8 @@ export async function handleSearchCode(
   await services.milvus.ensureCollection()
 
   const scope = args.pathPrefix ? path.join(root, args.pathPrefix) : root
-  const topK = args.topK ?? 5
-  const results = await services.milvus.search(args.query, topK, scope)
+  const topK = args.topK ?? 3
+  const results = shapeSearchResults(await services.milvus.search(args.query, topK, scope), args)
   const relatedAdrs = await relatedAdrsFor(services, root, results, logger)
   logger.debug('search_code done', { root, topK, count: results.length, adrs: relatedAdrs.length })
   return { root, source, results, relatedAdrs }
@@ -172,7 +173,7 @@ export async function handleIndexStatus(
   }
 }
 
-export interface DocSearchArgs {
+export interface DocSearchArgs extends ShapeArgs {
   query: string
   topK?: number
   path?: string
@@ -204,11 +205,11 @@ export async function handleDocSearch(
   }
 
   const scope = args.pathPrefix ? path.join(root, args.pathPrefix) : root
-  const topK = args.topK ?? 5
+  const topK = args.topK ?? 3
   let results: DocSearchResult[]
   try {
     await services.milvus.ensureDocCollection?.()
-    results = await services.milvus.searchDocs?.(args.query, topK, scope) ?? []
+    results = shapeDocResults(await services.milvus.searchDocs?.(args.query, topK, scope) ?? [], args)
   } catch (err) {
     if (isMissingCollectionError(err)) {
       return { root, source, results: [], message: '尚未索引文档，请先运行 index_code' }

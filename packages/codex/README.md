@@ -204,7 +204,7 @@ CONTEXT_MILVUS_WORKSPACE = "/absolute/path/to/repo"
 
 | Tool | Arguments | Purpose |
 |---|---|---|
-| `search_code` | `query`, `topK?`, `path?`, `pathPrefix?` | Natural-language semantic search; returns file path, line range, symbol name, score and the code snippet |
+| `search_code` | `query`, `topK?` (default 3), `path?`, `pathPrefix?`, `contentMode?`, `maxContentChars?`, `dedupe?` | Natural-language semantic search; returns file path, line range, symbol name, score and the code snippet. `contentMode` defaults to `outline` (class/method signatures + leading javadoc) to keep the payload small — pass `full` for the raw chunk |
 | `index_code` | `mode?` (`incremental`\|`full`), `path?` | Index the repository. Run once before searching; `incremental` afterwards |
 | `index_status` | `path?` | Indexed file count, chunk count, last index timestamp |
 | `find_callers` | `symbol`, `direction?`, `maxResults?`, `sourceFile?`, `resolve?`, `path?` | Who references this symbol — impact analysis before an edit |
