@@ -1,6 +1,6 @@
 {
   "name": "context-milvus",
-  "version": "0.9.1",
+  "version": "0.9.2",
   "description": "Semantic code search for Codex backed by a Milvus vector database",
   "author": { "name": "bobjia" },
   "license": "MIT",
