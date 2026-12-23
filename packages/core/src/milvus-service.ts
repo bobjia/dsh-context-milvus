@@ -648,7 +648,10 @@ export class MilvusService {
       endLine: Number(item.end_line ?? 0),
       name: item.name ?? '',
       chunkType: item.chunk_type ?? '',
-      references: item.references ?? [],
+      // `references` is a dynamic field (enable_dynamic_field: true), not part
+      // of the declared schema. The gRPC SDK nests dynamic fields under
+      // `$meta`; keep reading the top-level form too for older/rest responses.
+      references: item.references ?? item.$meta?.references ?? [],
     }))
   }
 

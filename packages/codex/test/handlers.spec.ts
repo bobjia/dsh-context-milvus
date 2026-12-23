@@ -122,7 +122,7 @@ describe('handleIndexCode', () => {
 describe('handleFindCallers', () => {
   it('warns and degrades when the import map is not loaded', async () => {
     const services = makeServices()
-    services.importResolver = { isLoaded: () => false } as any
+    services.importResolver = { isLoaded: () => false, load: jest.fn(async () => {}) } as any
     services.milvus = {
       ensureCollection: jest.fn(async () => {}),
       search: jest.fn(),
@@ -136,12 +136,41 @@ describe('handleFindCallers', () => {
     expect(out.result.chunks).toHaveLength(1)
     expect(out.result.warning).toContain('import map')
   })
+
+  it('loads an import map that appeared after service startup', async () => {
+    const services = makeServices()
+    const resolver = {
+      loaded: false,
+      isLoaded: jest.fn(() => resolver.loaded),
+      load: jest.fn(async () => { resolver.loaded = true }),
+      resolve: jest.fn(() => ({ target: path.join(root, 'src/b.ts'), exportedAs: 'parseConfig' })),
+      getExports: jest.fn(() => []),
+    }
+    services.importResolver = resolver as any
+    services.milvus = {
+      ensureCollection: jest.fn(async () => {}),
+      search: jest.fn(),
+      queryByReference: jest.fn(async () => ([{
+        filePath: path.join(root, 'src/a.ts'), content: 'c', startLine: 1, endLine: 2,
+        chunkType: 'function', name: 'caller',
+      }])),
+      queryByName: jest.fn(async () => []),
+    } as any
+
+    const out = await handleFindCallers(async () => services, silentLogger, {
+      symbol: 'parseConfig', sourceFile: 'src/b.ts', path: root,
+    })
+
+    expect(resolver.load).toHaveBeenCalledTimes(1)
+    expect(out.result.warning).toBeUndefined()
+    expect(out.result.chunks).toHaveLength(1)
+  })
 })
 
 describe('handleTraceCallChain', () => {
   it('returns a chain payload', async () => {
     const services = makeServices()
-    services.importResolver = { isLoaded: () => false } as any
+    services.importResolver = { isLoaded: () => false, load: jest.fn(async () => {}) } as any
     services.milvus = {
       ensureCollection: jest.fn(async () => {}),
       search: jest.fn(),

@@ -30,6 +30,19 @@ import { buildIndexCommand } from './index-command.js'
 import { resolveWorkspaceRoot } from './workspace-root.js'
 
 /**
+ * Load the import map on demand if it was absent when the plugin started.
+ * index_code may build it later in another process, so `isLoaded() === false`
+ * must not stay stuck for the lifetime of the DSH process.
+ */
+async function ensureImportMapLoaded(resolver: ImportResolver | undefined): Promise<void> {
+  if (resolver && !resolver.isLoaded()) {
+    await resolver.load().catch(() => {
+      // Still no import map — callers degrade to name matching.
+    })
+  }
+}
+
+/**
  * 以某个工作区根构造最小的 DSH 会话 exec，供 {@link AdrRuntimeResolver.forExec} 解析。
  *
  * index_code / index_status 支持显式 `path` 覆盖工作区根，此时被索引的根不是
@@ -838,6 +851,7 @@ export function registerTools(
                 additionalProperties: false,
               },
             },
+            warning: { type: 'string' },
           },
           additionalProperties: false,
         },
@@ -873,6 +887,7 @@ export function registerTools(
 
         // Load import resolver if resolve is enabled
         const importResolver = resolveImportResolver?.()
+        if (resolve) await ensureImportMapLoaded(importResolver)
         const resolver = resolve && importResolver?.isLoaded() ? importResolver : undefined
 
         // Warn when sourceFile is provided but resolver is not available
@@ -1023,6 +1038,7 @@ export function registerTools(
         const resolve = params.resolve !== false
 
         const importResolver = resolveImportResolver?.()
+        if (resolve) await ensureImportMapLoaded(importResolver)
         const resolver = resolve && importResolver?.isLoaded() ? importResolver : undefined
 
         const findBySymbol: FindBySymbol = async (symbol, dir, limit) => {

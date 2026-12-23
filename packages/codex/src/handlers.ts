@@ -273,6 +273,15 @@ function resolverFor(services: HandlerServices, resolve: boolean) {
   }
 }
 
+/** Load an import map that was absent when the service was first created. */
+async function ensureImportMapLoaded(services: HandlerServices, resolve: boolean): Promise<void> {
+  if (resolve && !services.importResolver.isLoaded()) {
+    await services.importResolver.load().catch(() => {
+      // Still no import map — callers degrade to name matching.
+    })
+  }
+}
+
 export async function handleFindCallers(
   provider: ServiceProvider,
   logger: Logger,
@@ -285,6 +294,7 @@ export async function handleFindCallers(
   const direction = args.direction === 'forward' ? 'forward' : 'backward'
   const resolve = args.resolve !== false
   const sourceFile = args.sourceFile ? path.resolve(root, args.sourceFile) : undefined
+  await ensureImportMapLoaded(services, resolve)
   const result = await findCallers(makeFindBySymbol(services, root), args.symbol, direction, {
     maxResults: args.maxResults ?? 20,
     sourceFile,
@@ -310,6 +320,7 @@ export async function handleTraceCallChain(
 
   const direction = args.direction === 'forward' ? 'forward' : 'backward'
   const resolve = args.resolve !== false
+  await ensureImportMapLoaded(services, resolve)
   const result = await traceChain(makeFindBySymbol(services, root), args.entry, {
     direction,
     maxDepth: args.maxDepth ?? 3,
