@@ -1,6 +1,6 @@
 {
   "name": "dsh-context-milvus",
-  "version": "0.10.3",
+  "version": "0.10.4",
   "description": "DSH plugin for semantic code search via Milvus vector database",
   "type": "module",
   "files": [
@@ -41,7 +41,7 @@
   },
   "license": "MIT",
   "engines": {
-    "dsh": "^0.4.0-rc.1"
+    "dsh": "^0.4.0-rc.2"
   },
   "scripts": {
     "build": "tsc",
@@ -49,7 +49,7 @@
     "test:coverage": "node --experimental-vm-modules ../../node_modules/.bin/jest --config ../../jest.config.js --roots packages/dsh --coverage"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-llm": "^0.4.0-rc.1"
+    "@deepseek-ai/dsh-llm": "^0.4.0-rc.2"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/dsh-llm": {
@@ -73,9 +73,9 @@
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "^4.3.0",
-    "@deepseek-ai/dsh-error": "^0.4.0-rc.1",
-    "@deepseek-ai/dsh-llm": "^0.4.0-rc.1",
-    "@deepseek-ai/dsh-tools": "^0.4.0-rc.1",
+    "@deepseek-ai/dsh-error": "^0.4.0-rc.2",
+    "@deepseek-ai/dsh-llm": "^0.4.0-rc.2",
+    "@deepseek-ai/dsh-tools": "^0.4.0-rc.2",
     "@deepseek-ai/schemastery": "^3.21.0",
     "@types/jest": "^29.5.0",
     "@types/js-yaml": "^4.0.9",

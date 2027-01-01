@@ -20,7 +20,7 @@ The tool names, their parameters and the `Config` fields are covered by a freeze
 
 ## Install into a DSH Web profile
 
-Requires **DSH ≥ 0.4.0-rc.1** (declared as `engines.dsh: ^0.4.0-rc.1`). The plugin
+Requires **DSH ≥ 0.4.0-rc.2** (declared as `engines.dsh: ^0.4.0-rc.2`). The plugin
 keeps the settings contract established in 0.3.0 — the client `configForms` service
 and schemastery's `.volatile()` fields — and follows the 0.4.0 LLM type boundary:
 `MessageSourceMap` entries augment `@deepseek-ai/dsh-llm/types`, not the package

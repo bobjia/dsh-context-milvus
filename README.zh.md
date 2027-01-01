@@ -294,7 +294,7 @@ docker run -it --rm \
 
 ## 安装到 DSH
 
-> **需要 DSH ≥ 0.4.0-rc.1**（声明为 `engines.dsh: ^0.4.0-rc.1`）。本插件延续 0.3.0 确立的
+> **需要 DSH ≥ 0.4.0-rc.2**（声明为 `engines.dsh: ^0.4.0-rc.2`）。本插件延续 0.3.0 确立的
 > settings 契约（客户端 `configForms` 服务 + schemastery 的 `.volatile()` 字段），并遵循
 > 0.4.0 的 LLM 类型边界：`MessageSourceMap` 条目改为合并到 `@deepseek-ai/dsh-llm/types`，
 > 而非包根入口。本插件不提供兼容模式：在更早的 harness 上无法加载。

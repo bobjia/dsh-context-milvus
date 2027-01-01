@@ -45,12 +45,12 @@ describe('dsh public surface', () => {
     ).toBe(true)
   })
 
-  it('declares DSH 0.4.0-rc.1 as the minimum supported harness', () => {
+  it('declares DSH 0.4.0-rc.2 as the minimum supported harness', () => {
     const pkg = JSON.parse(
       readFileSync(path.resolve(HERE, '../package.json'), 'utf-8'),
     )
-    expect(pkg.engines?.dsh).toBe('^0.4.0-rc.1')
-    expect(pkg.peerDependencies?.['@deepseek-ai/dsh-llm']).toBe('^0.4.0-rc.1')
+    expect(pkg.engines?.dsh).toBe('^0.4.0-rc.2')
+    expect(pkg.peerDependencies?.['@deepseek-ai/dsh-llm']).toBe('^0.4.0-rc.2')
   })
 
   it('keeps all 14 tool names', () => {
