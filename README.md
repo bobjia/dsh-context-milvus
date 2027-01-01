@@ -289,10 +289,11 @@ docker run -it --rm \
 
 ## Install to DSH
 
-> **Requires DSH ≥ 0.3.0-rc.4**. The 0.3.0 release train keeps the settings plugin contract
-> established in 0.1.7 — the host's `installSection()` and the client's `settingsScope` service are
-> gone, and the config schema now relies on schemastery's `.volatile()`, which older harnesses do
-> not ship. There is no compatibility mode: on an older harness the plugin cannot load.
+> **Requires DSH ≥ 0.4.0-rc.1** (declared as `engines.dsh: ^0.4.0-rc.1`). The plugin keeps the
+> settings contract established in 0.3.0 — the client `configForms` service and schemastery's
+> `.volatile()` fields — and follows the 0.4.0 LLM type boundary: `MessageSourceMap` entries augment
+> `@deepseek-ai/dsh-llm/types`, not the package root. There is no compatibility mode: on an older
+> harness the plugin cannot load.
 
 ### Method 1: From npm (recommended)
 

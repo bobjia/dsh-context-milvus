@@ -294,10 +294,10 @@ docker run -it --rm \
 
 ## 安装到 DSH
 
-> **需要 DSH ≥ 0.3.0-rc.4**。0.3.0 发布线延续了 0.1.7 确立的 settings 插件契约：宿主端
-> 移除了 `installSection()`、客户端移除了 `settingsScope` 服务，并要求配置 schema 使用
-> schemastery 的 `.volatile()`（旧版 harness 不提供）。本插件不提供兼容模式：在更早的
-> harness 上无法加载。
+> **需要 DSH ≥ 0.4.0-rc.1**（声明为 `engines.dsh: ^0.4.0-rc.1`）。本插件延续 0.3.0 确立的
+> settings 契约（客户端 `configForms` 服务 + schemastery 的 `.volatile()` 字段），并遵循
+> 0.4.0 的 LLM 类型边界：`MessageSourceMap` 条目改为合并到 `@deepseek-ai/dsh-llm/types`，
+> 而非包根入口。本插件不提供兼容模式：在更早的 harness 上无法加载。
 
 ### 方式一：从 npm 安装（推荐）
 

@@ -9,16 +9,16 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import type { ContextFormed } from '@deepseek-ai/dsh-llm'
+import type { ContextFormed } from '@deepseek-ai/dsh-llm/types'
 import * as path from 'node:path'
 import type { PluginConfig } from 'dsh-context-milvus-core'
 import type { ConstraintSummary } from 'dsh-context-milvus-core'
 import type { AdrRuntimeResolver } from './adr-runtime.js'
 
-// dsh-llm ≥0.1.7 has no catch-all `plugin` message source: every producer
-// declares its own `kind` (plus the `form` describing what the content is).
+// dsh-llm ≥0.4.0 merges MessageSourceMap entries on the `/types` entry point;
+// augmenting the package root can be dropped when DSH also declares there.
 // Ours are the ADR constraint warnings injected below.
-declare module '@deepseek-ai/dsh-llm' {
+declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap {
     'dsh-context-milvus': { kind: 'dsh-context-milvus' } & ContextFormed
   }

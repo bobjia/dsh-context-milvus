@@ -1,9 +1,9 @@
 # dsh-context-milvus — DSH 配置示例
 
-# 前置要求：DSH ≥ 0.3.0-rc.4。
-# 0.3.0 沿用了 0.1.7 的 settings 契约：宿主端无 installSection()、客户端无 settingsScope
-# 服务，配置 schema 使用 schemastery 的 .volatile()（旧版 harness 不提供）。
-# 本插件不再兼容更早的 harness。
+# 前置要求：DSH ≥ 0.4.0-rc.1（engines.dsh: ^0.4.0-rc.1）。
+# 0.4.0 沿用 0.3.0 的 settings 契约：客户端通过 configForms 读取配置，
+# 配置 schema 使用 schemastery 的 .volatile()；LLM 映射表类型需声明在
+# @deepseek-ai/dsh-llm/types 上。本插件不再兼容更早的 harness。
 
 ## 安装到 DSH Web Profile
 
